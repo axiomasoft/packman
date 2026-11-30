@@ -506,6 +506,26 @@ PHP);
             'reversed early return' => "if (config('packman.schema.auto_load_migrations', true)) {\n            return;\n        }\n        \$this->loadMigrationsFrom(__DIR__.'/../database/migrations');",
             'disjunction bypass' => "if (config('packman.schema.auto_load_migrations', true) || \$alwaysTrue) {\n            \$this->loadMigrationsFrom(__DIR__.'/../database/migrations');\n        }",
             'unguarded else' => "if (config('packman.schema.auto_load_migrations', true)) {\n            // ok\n        } else {\n            \$this->loadMigrationsFrom(__DIR__.'/../database/migrations');\n        }",
+            'branch overwrites a positive guard' => <<<'BODY'
+$load = config('packman.schema.auto_load_migrations', true);
+if ($override) {
+    $load = true;
+}
+if ($load) {
+    $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+}
+BODY,
+            'elseif overwrites a negated guard' => <<<'BODY'
+$skip = ! config('packman.schema.auto_load_migrations', true);
+if ($first) {
+    $skip = ! config('packman.schema.auto_load_migrations', true);
+} elseif ($override) {
+    $skip = false;
+}
+if (! $skip) {
+    $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+}
+BODY,
         ];
 
         foreach ($reversedCases as $label => $body) {
@@ -545,6 +565,18 @@ final class GuardedServiceProvider extends ServiceProvider
 {
     public function boot(): void
     {
+        $autoLoad = config('packman.schema.auto_load_migrations', true);
+        if ($this->app->runningInConsole()) {
+            $autoLoad = true;
+
+            return;
+        } else {
+            $autoLoad = config('packman.schema.auto_load_migrations', true) === true;
+        }
+        if ($autoLoad) {
+            $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+        }
+
         if (! SchemaMigrationGuard::shouldAutoLoad($this->app)) {
             return;
         }
