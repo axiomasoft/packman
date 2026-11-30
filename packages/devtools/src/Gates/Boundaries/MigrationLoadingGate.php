@@ -10,23 +10,45 @@ use Packman\DevTools\Data\Gates\GateContext;
 use Packman\DevTools\Data\Gates\GateResult;
 use Packman\DevTools\Internal\Gates\GateFileWalker;
 use PhpParser\Node;
+use PhpParser\Node\Arg;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Expr\ArrowFunction;
+use PhpParser\Node\Expr\Assign;
 use PhpParser\Node\Expr\BinaryOp\BooleanAnd;
+use PhpParser\Node\Expr\BinaryOp\BooleanOr;
+use PhpParser\Node\Expr\BinaryOp\Equal;
+use PhpParser\Node\Expr\BinaryOp\Identical;
+use PhpParser\Node\Expr\BinaryOp\LogicalAnd;
+use PhpParser\Node\Expr\BinaryOp\LogicalOr;
+use PhpParser\Node\Expr\BinaryOp\NotEqual;
+use PhpParser\Node\Expr\BinaryOp\NotIdentical;
+use PhpParser\Node\Expr\BooleanNot;
+use PhpParser\Node\Expr\Cast\Bool_ as BoolCast;
 use PhpParser\Node\Expr\Closure;
+use PhpParser\Node\Expr\ConstFetch;
+use PhpParser\Node\Expr\FuncCall;
 use PhpParser\Node\Expr\MethodCall;
 use PhpParser\Node\Expr\StaticCall;
 use PhpParser\Node\Expr\Ternary;
 use PhpParser\Node\Expr\Throw_;
+use PhpParser\Node\Expr\Variable;
 use PhpParser\Node\Identifier;
 use PhpParser\Node\Name;
 use PhpParser\Node\Scalar\String_;
 use PhpParser\Node\Stmt;
 use PhpParser\Node\Stmt\Class_;
 use PhpParser\Node\Stmt\ClassMethod;
+use PhpParser\Node\Stmt\Do_;
+use PhpParser\Node\Stmt\Else_;
+use PhpParser\Node\Stmt\ElseIf_;
 use PhpParser\Node\Stmt\Expression;
+use PhpParser\Node\Stmt\For_;
+use PhpParser\Node\Stmt\Foreach_;
 use PhpParser\Node\Stmt\If_;
 use PhpParser\Node\Stmt\Return_;
+use PhpParser\Node\Stmt\Switch_;
+use PhpParser\Node\Stmt\TryCatch;
+use PhpParser\Node\Stmt\While_;
 use PhpParser\NodeFinder;
 use PhpParser\NodeTraverser;
 use PhpParser\NodeVisitorAbstract;
@@ -159,44 +181,94 @@ final readonly class MigrationLoadingGate implements QualityGate
     /**
      * @param  array<Stmt>  $stmts
      * @param  list<string>  $packagePhpFiles
+     * @param  array<string, array{when_true: bool, when_false: bool}>  $varGuards
+     * @param  (callable(Node): bool)|null  $matchesTarget
      * @return list<int>
      */
-    private function findUnguardedCallLines(array $stmts, bool $guarded, array $packagePhpFiles): array
-    {
+    private function findUnguardedCallLines(
+        array $stmts,
+        bool $guarded,
+        array $packagePhpFiles,
+        array $varGuards = [],
+        ?callable $matchesTarget = null,
+    ): array {
+        $matchesTarget ??= static fn (Node $node): bool => $node instanceof MethodCall
+            && $node->name instanceof Identifier
+            && strtolower($node->name->toString()) === 'loadmigrationsfrom';
+
         $lines = [];
         $effectiveGuard = $guarded;
+        $localVars = $varGuards;
 
         foreach ($stmts as $stmt) {
             if ($stmt instanceof If_) {
-                $condGuards = self::conditionGuardsMigrations($stmt->cond);
+                $condRequiresEnabled = self::impliesEnabledWhenTrue($stmt->cond, $localVars);
+                $condFalseRequiresEnabled = self::impliesEnabledWhenFalse($stmt->cond, $localVars);
 
-                if ($condGuards && $stmt->else === null && $stmt->elseifs === [] && $this->alwaysTerminates($stmt->stmts)) {
+                if ($condFalseRequiresEnabled && $stmt->else === null && $stmt->elseifs === [] && $this->alwaysTerminates($stmt->stmts)) {
+                    $lines = array_merge($lines, $this->findUnguardedCallLines($stmt->stmts, $effectiveGuard || $condRequiresEnabled, $packagePhpFiles, $localVars, $matchesTarget));
                     $effectiveGuard = true;
 
                     continue;
                 }
 
-                $lines = array_merge($lines, $this->findUnguardedCallLines($stmt->stmts, $effectiveGuard || $condGuards, $packagePhpFiles));
+                $lines = array_merge($lines, $this->findUnguardedCallLines($stmt->stmts, $effectiveGuard || $condRequiresEnabled, $packagePhpFiles, $localVars, $matchesTarget));
+
+                $priorFalseImpliesEnabled = $condFalseRequiresEnabled;
 
                 foreach ($stmt->elseifs as $elseif) {
-                    $lines = array_merge(
-                        $lines,
-                        $this->findUnguardedCallLines($elseif->stmts, $effectiveGuard || self::conditionGuardsMigrations($elseif->cond), $packagePhpFiles),
-                    );
+                    $elseifGuarded = $effectiveGuard || $priorFalseImpliesEnabled || self::impliesEnabledWhenTrue($elseif->cond, $localVars);
+                    $lines = array_merge($lines, $this->findUnguardedCallLines($elseif->stmts, $elseifGuarded, $packagePhpFiles, $localVars, $matchesTarget));
+                    $priorFalseImpliesEnabled = $priorFalseImpliesEnabled || self::impliesEnabledWhenFalse($elseif->cond, $localVars);
                 }
 
                 if ($stmt->else !== null) {
-                    $lines = array_merge($lines, $this->findUnguardedCallLines($stmt->else->stmts, $effectiveGuard, $packagePhpFiles));
+                    $lines = array_merge($lines, $this->findUnguardedCallLines($stmt->else->stmts, $effectiveGuard || $priorFalseImpliesEnabled, $packagePhpFiles, $localVars, $matchesTarget));
                 }
 
                 continue;
+            }
+
+            if ($stmt instanceof TryCatch) {
+                $lines = array_merge($lines, $this->findUnguardedCallLines($stmt->stmts, $effectiveGuard, $packagePhpFiles, $localVars, $matchesTarget));
+                foreach ($stmt->catches as $catch) {
+                    $lines = array_merge($lines, $this->findUnguardedCallLines($catch->stmts, $effectiveGuard, $packagePhpFiles, $localVars, $matchesTarget));
+                }
+
+                if ($stmt->finally !== null) {
+                    $lines = array_merge($lines, $this->findUnguardedCallLines($stmt->finally->stmts, $effectiveGuard, $packagePhpFiles, $localVars, $matchesTarget));
+                }
+
+                continue;
+            }
+
+            if ($stmt instanceof Foreach_ || $stmt instanceof For_ || $stmt instanceof While_ || $stmt instanceof Do_) {
+                $lines = array_merge($lines, $this->findUnguardedCallLines($stmt->stmts, $effectiveGuard, $packagePhpFiles, $localVars, $matchesTarget));
+
+                continue;
+            }
+
+            if ($stmt instanceof Switch_) {
+                foreach ($stmt->cases as $case) {
+                    $lines = array_merge($lines, $this->findUnguardedCallLines($case->stmts, $effectiveGuard, $packagePhpFiles, $localVars, $matchesTarget));
+                }
+
+                continue;
+            }
+
+            if ($stmt instanceof Expression && $stmt->expr instanceof Assign && $stmt->expr->var instanceof Variable && is_string($stmt->expr->var->name)) {
+                $varName = $stmt->expr->var->name;
+                $localVars[$varName] = [
+                    'when_true' => self::impliesEnabledWhenTrue($stmt->expr->expr, $localVars),
+                    'when_false' => self::impliesEnabledWhenFalse($stmt->expr->expr, $localVars),
+                ];
             }
 
             if ($effectiveGuard) {
                 continue;
             }
 
-            $lines = array_merge($lines, $this->scanSubtreeForUnguardedCalls($stmt, $packagePhpFiles));
+            $lines = array_merge($lines, $this->scanSubtreeForUnguardedCalls($stmt, $packagePhpFiles, $localVars, $matchesTarget));
         }
 
         return $lines;
@@ -204,11 +276,14 @@ final readonly class MigrationLoadingGate implements QualityGate
 
     /**
      * @param  list<string>  $packagePhpFiles
+     * @param  array<string, array{when_true: bool, when_false: bool}>  $varGuards
+     * @param  callable(Node): bool  $matchesTarget
      * @return list<int>
      */
-    private function scanSubtreeForUnguardedCalls(Node $root, array $packagePhpFiles): array
+    private function scanSubtreeForUnguardedCalls(Node $root, array $packagePhpFiles, array $varGuards, callable $matchesTarget): array
     {
-        $visitor = new class($packagePhpFiles) extends NodeVisitorAbstract
+        $delegationChecker = fn (StaticCall|MethodCall $call, ?Node $argNode): bool => $this->isGuardedDelegatedCall($call, $argNode, $packagePhpFiles);
+        $visitor = new class($varGuards, $matchesTarget, $delegationChecker) extends NodeVisitorAbstract
         {
             /** @var list<int> */
             public array $unguardedLines = [];
@@ -216,12 +291,20 @@ final readonly class MigrationLoadingGate implements QualityGate
             /** @var list<Node> */
             private array $stack = [];
 
-            /** @param list<string> $packagePhpFiles */
-            public function __construct(private readonly array $packagePhpFiles) {}
+            /**
+             * @param  array<string, array{when_true: bool, when_false: bool}>  $varGuards
+             * @param  callable(Node): bool  $matchesTarget
+             * @param  callable(StaticCall|MethodCall, ?Node): bool  $delegationChecker
+             */
+            public function __construct(
+                private readonly array $varGuards,
+                private readonly mixed $matchesTarget,
+                private readonly mixed $delegationChecker,
+            ) {}
 
             public function enterNode(Node $node): ?int
             {
-                if ($node instanceof MethodCall && $node->name instanceof Identifier && strtolower($node->name->toString()) === 'loadmigrationsfrom') {
+                if (($this->matchesTarget)($node)) {
                     if (! $this->isGuardedByAncestors()) {
                         $this->unguardedLines[] = $node->getStartLine();
                     }
@@ -247,55 +330,46 @@ final readonly class MigrationLoadingGate implements QualityGate
                     $ancestor = $this->stack[$i];
                     $child = $this->stack[$i + 1] ?? null;
 
-                    if ($ancestor instanceof If_ && MigrationLoadingGate::conditionGuardsMigrations($ancestor->cond)) {
-                        return true;
+                    if ($ancestor instanceof If_ && ! ($child instanceof Else_) && ! ($child instanceof ElseIf_) && $child !== $ancestor->cond) {
+                        if (MigrationLoadingGate::impliesEnabledWhenTrue($ancestor->cond, $this->varGuards)) {
+                            return true;
+                        }
                     }
 
-                    if ($ancestor instanceof BooleanAnd && $child === $ancestor->right && MigrationLoadingGate::conditionGuardsMigrations($ancestor->left)) {
-                        return true;
+                    if ($ancestor instanceof ElseIf_ && $child !== $ancestor->cond) {
+                        $ifNode = $this->stack[$i - 1] ?? null;
+                        $priorFalse = $ifNode instanceof If_ && MigrationLoadingGate::impliesEnabledWhenFalse($ifNode->cond, $this->varGuards);
+
+                        if ($priorFalse || MigrationLoadingGate::impliesEnabledWhenTrue($ancestor->cond, $this->varGuards)) {
+                            return true;
+                        }
                     }
 
-                    if ($ancestor instanceof Ternary && $child === $ancestor->if && MigrationLoadingGate::conditionGuardsMigrations($ancestor->cond)) {
-                        return true;
+                    if ($ancestor instanceof Else_) {
+                        $ifNode = $this->stack[$i - 1] ?? null;
+
+                        if ($ifNode instanceof If_ && MigrationLoadingGate::impliesEnabledWhenFalse($ifNode->cond, $this->varGuards)) {
+                            return true;
+                        }
                     }
 
-                    if (($ancestor instanceof StaticCall || $ancestor instanceof MethodCall) && $this->callDelegatesToGuardedTarget($ancestor)) {
-                        return true;
-                    }
-                }
-
-                return false;
-            }
-
-            private function callDelegatesToGuardedTarget(StaticCall|MethodCall $call): bool
-            {
-                $hasClosureArg = false;
-
-                foreach ($call->getArgs() as $arg) {
-                    if ($arg->value instanceof Closure || $arg->value instanceof ArrowFunction) {
-                        $hasClosureArg = true;
-
-                        break;
-                    }
-                }
-
-                if (! $hasClosureArg || ! ($call instanceof StaticCall) || ! ($call->class instanceof Name)) {
-                    return false;
-                }
-
-                $targetShort = $call->class->getLast();
-                $targetFull = str_replace('\\', '/', $call->class->toString());
-
-                foreach ($this->packagePhpFiles as $file) {
-                    $normalized = str_replace('\\', '/', $file);
-
-                    if (! str_ends_with($normalized, '/'.$targetShort.'.php') && ! str_contains($normalized, $targetFull.'.php')) {
-                        continue;
+                    if (($ancestor instanceof BooleanAnd || $ancestor instanceof LogicalAnd) && $child === $ancestor->right) {
+                        if (MigrationLoadingGate::impliesEnabledWhenTrue($ancestor->left, $this->varGuards)) {
+                            return true;
+                        }
                     }
 
-                    $raw = file_get_contents($file);
+                    if ($ancestor instanceof Ternary) {
+                        if ($child === $ancestor->if && MigrationLoadingGate::impliesEnabledWhenTrue($ancestor->cond, $this->varGuards)) {
+                            return true;
+                        }
 
-                    if (is_string($raw) && (str_contains($raw, MigrationLoadingGate::CONFIG_KEY) || str_contains($raw, 'SchemaMigrationGuard'))) {
+                        if ($child === $ancestor->else && MigrationLoadingGate::impliesEnabledWhenFalse($ancestor->cond, $this->varGuards)) {
+                            return true;
+                        }
+                    }
+
+                    if (($ancestor instanceof StaticCall || $ancestor instanceof MethodCall) && ($this->delegationChecker)($ancestor, $child)) {
                         return true;
                     }
                 }
@@ -310,26 +384,272 @@ final readonly class MigrationLoadingGate implements QualityGate
         return $visitor->unguardedLines;
     }
 
-    public static function conditionGuardsMigrations(Expr $expr): bool
+    /** @param list<string> $packagePhpFiles */
+    private function isGuardedDelegatedCall(StaticCall|MethodCall $call, ?Node $argNode, array $packagePhpFiles): bool
     {
+        if (! ($argNode instanceof Arg) || (! ($argNode->value instanceof Closure) && ! ($argNode->value instanceof ArrowFunction))) {
+            return false;
+        }
+
+        if (! ($call instanceof StaticCall) || ! ($call->class instanceof Name) || ! ($call->name instanceof Identifier)) {
+            return false;
+        }
+
+        $argIndex = array_search($argNode, $call->args, true);
+
+        if ($argIndex === false) {
+            return false;
+        }
+
+        $namedArg = $argNode->name?->toString();
+        $methodName = strtolower($call->name->toString());
+        $targetShort = $call->class->getLast();
+        $targetFull = str_replace('\\', '/', $call->class->toString());
         $finder = new NodeFinder;
 
-        /** @var list<String_> $strings */
-        $strings = $finder->findInstanceOf($expr, String_::class);
+        foreach ($packagePhpFiles as $file) {
+            $normalized = str_replace('\\', '/', $file);
 
-        foreach ($strings as $string) {
-            if ($string->value === self::CONFIG_KEY) {
-                return true;
+            if (! str_ends_with($normalized, '/'.$targetShort.'.php') && ! str_contains($normalized, $targetFull.'.php')) {
+                continue;
+            }
+
+            $ast = $this->walker->resolvedAst($file);
+
+            if ($ast === null) {
+                continue;
+            }
+
+            /** @var list<ClassMethod> $methods */
+            $methods = $finder->findInstanceOf($ast, ClassMethod::class);
+
+            foreach ($methods as $method) {
+                if (strtolower($method->name->toString()) !== $methodName || $method->stmts === null) {
+                    continue;
+                }
+
+                $targetParam = null;
+
+                if ($namedArg !== null) {
+                    foreach ($method->params as $param) {
+                        if ($param->var instanceof Variable && $param->var->name === $namedArg) {
+                            $targetParam = $param;
+
+                            break;
+                        }
+                    }
+                } elseif (is_int($argIndex)) {
+                    $targetParam = $method->params[$argIndex] ?? null;
+                }
+
+                $callbackVar = $targetParam?->var;
+
+                if (! ($callbackVar instanceof Variable) || ! is_string($callbackVar->name)) {
+                    continue;
+                }
+
+                if ($this->methodGuardsCallbackInvocation($method->stmts, $callbackVar->name)) {
+                    return true;
+                }
             }
         }
 
-        /** @var list<Name> $names */
-        $names = $finder->findInstanceOf($expr, Name::class);
+        return false;
+    }
 
-        foreach ($names as $name) {
-            if ($name->getLast() === 'SchemaMigrationGuard') {
+    /** @param array<Stmt> $stmts */
+    private function methodGuardsCallbackInvocation(array $stmts, string $callbackParam): bool
+    {
+        $matchesCallback = static fn (Node $node): bool => $node instanceof FuncCall
+            && $node->name instanceof Variable
+            && $node->name->name === $callbackParam;
+
+        if ((new NodeFinder)->findFirst($stmts, $matchesCallback) === null) {
+            return false;
+        }
+
+        return $this->findUnguardedCallLines($stmts, false, [], [], $matchesCallback) === [];
+    }
+
+    /**
+     * Returns true only when truthiness of $expr mathematically implies auto_load_migrations is enabled (true).
+     *
+     * @param  array<string, array{when_true: bool, when_false: bool}>  $varGuards
+     */
+    public static function impliesEnabledWhenTrue(Expr $expr, array $varGuards = []): bool
+    {
+        if (self::isGuardAtom($expr)) {
+            return true;
+        }
+
+        if ($expr instanceof Variable && is_string($expr->name)) {
+            return $varGuards[$expr->name]['when_true'] ?? false;
+        }
+
+        if ($expr instanceof BoolCast) {
+            return self::impliesEnabledWhenTrue($expr->expr, $varGuards);
+        }
+
+        if ($expr instanceof BooleanNot) {
+            return self::impliesEnabledWhenFalse($expr->expr, $varGuards);
+        }
+
+        if ($expr instanceof Identical || $expr instanceof Equal) {
+            return self::binaryComparisonImpliesEnabled($expr->left, $expr->right, negated: false, expectTrue: true, varGuards: $varGuards);
+        }
+
+        if ($expr instanceof NotIdentical || $expr instanceof NotEqual) {
+            return self::binaryComparisonImpliesEnabled($expr->left, $expr->right, negated: true, expectTrue: true, varGuards: $varGuards);
+        }
+
+        if ($expr instanceof BooleanAnd || $expr instanceof LogicalAnd) {
+            return self::impliesEnabledWhenTrue($expr->left, $varGuards) || self::impliesEnabledWhenTrue($expr->right, $varGuards);
+        }
+
+        if ($expr instanceof BooleanOr || $expr instanceof LogicalOr) {
+            return self::impliesEnabledWhenTrue($expr->left, $varGuards) && self::impliesEnabledWhenTrue($expr->right, $varGuards);
+        }
+
+        if ($expr instanceof Ternary && $expr->if !== null) {
+            $trueBranchOk = self::boolLiteral($expr->if) === false
+                || self::impliesEnabledWhenTrue($expr->cond, $varGuards)
+                || self::impliesEnabledWhenTrue($expr->if, $varGuards);
+            $falseBranchOk = self::boolLiteral($expr->else) === false
+                || self::impliesEnabledWhenFalse($expr->cond, $varGuards)
+                || self::impliesEnabledWhenTrue($expr->else, $varGuards);
+
+            return $trueBranchOk && $falseBranchOk;
+        }
+
+        return false;
+    }
+
+    /**
+     * Returns true only when falsiness of $expr mathematically implies auto_load_migrations is enabled (true).
+     *
+     * @param  array<string, array{when_true: bool, when_false: bool}>  $varGuards
+     */
+    public static function impliesEnabledWhenFalse(Expr $expr, array $varGuards = []): bool
+    {
+        if (self::isGuardAtom($expr)) {
+            return false;
+        }
+
+        if ($expr instanceof Variable && is_string($expr->name)) {
+            return $varGuards[$expr->name]['when_false'] ?? false;
+        }
+
+        if ($expr instanceof BoolCast) {
+            return self::impliesEnabledWhenFalse($expr->expr, $varGuards);
+        }
+
+        if ($expr instanceof BooleanNot) {
+            return self::impliesEnabledWhenTrue($expr->expr, $varGuards);
+        }
+
+        if ($expr instanceof Identical || $expr instanceof Equal) {
+            return self::binaryComparisonImpliesEnabled($expr->left, $expr->right, negated: false, expectTrue: false, varGuards: $varGuards);
+        }
+
+        if ($expr instanceof NotIdentical || $expr instanceof NotEqual) {
+            return self::binaryComparisonImpliesEnabled($expr->left, $expr->right, negated: true, expectTrue: false, varGuards: $varGuards);
+        }
+
+        if ($expr instanceof BooleanAnd || $expr instanceof LogicalAnd) {
+            return self::impliesEnabledWhenFalse($expr->left, $varGuards) && self::impliesEnabledWhenFalse($expr->right, $varGuards);
+        }
+
+        if ($expr instanceof BooleanOr || $expr instanceof LogicalOr) {
+            return self::impliesEnabledWhenFalse($expr->left, $varGuards) || self::impliesEnabledWhenFalse($expr->right, $varGuards);
+        }
+
+        if ($expr instanceof Ternary && $expr->if !== null) {
+            $trueBranchOk = self::boolLiteral($expr->if) === true
+                || self::impliesEnabledWhenTrue($expr->cond, $varGuards)
+                || self::impliesEnabledWhenFalse($expr->if, $varGuards);
+            $falseBranchOk = self::boolLiteral($expr->else) === true
+                || self::impliesEnabledWhenFalse($expr->cond, $varGuards)
+                || self::impliesEnabledWhenFalse($expr->else, $varGuards);
+
+            return $trueBranchOk && $falseBranchOk;
+        }
+
+        return false;
+    }
+
+    public static function conditionGuardsMigrations(Expr $expr): bool
+    {
+        return self::impliesEnabledWhenTrue($expr);
+    }
+
+    /** @param array<string, array{when_true: bool, when_false: bool}> $varGuards */
+    private static function binaryComparisonImpliesEnabled(Expr $left, Expr $right, bool $negated, bool $expectTrue, array $varGuards): bool
+    {
+        $leftLit = self::boolLiteral($left);
+        $rightLit = self::boolLiteral($right);
+
+        if ($leftLit !== null && $rightLit === null) {
+            $target = $right;
+            $lit = $leftLit;
+        } elseif ($rightLit !== null && $leftLit === null) {
+            $target = $left;
+            $lit = $rightLit;
+        } else {
+            return false;
+        }
+
+        $matchesWhenTargetTrue = $negated ? ! $lit : $lit;
+        $needTargetTrue = $expectTrue ? $matchesWhenTargetTrue : ! $matchesWhenTargetTrue;
+
+        return $needTargetTrue
+            ? self::impliesEnabledWhenTrue($target, $varGuards)
+            : self::impliesEnabledWhenFalse($target, $varGuards);
+    }
+
+    private static function boolLiteral(Expr $expr): ?bool
+    {
+        if ($expr instanceof ConstFetch) {
+            $name = strtolower($expr->name->toString());
+
+            if ($name === 'true') {
                 return true;
             }
+
+            if ($name === 'false') {
+                return false;
+            }
+        }
+
+        return null;
+    }
+
+    private static function isGuardAtom(Expr $expr): bool
+    {
+        if ($expr instanceof FuncCall && $expr->name instanceof Name && strtolower($expr->name->toString()) === 'config') {
+            $firstArg = $expr->getArgs()[0] ?? null;
+
+            return $firstArg !== null && $firstArg->value instanceof String_ && $firstArg->value->value === self::CONFIG_KEY;
+        }
+
+        if ($expr instanceof StaticCall && $expr->class instanceof Name && $expr->name instanceof Identifier) {
+            $classShort = $expr->class->getLast();
+            $method = strtolower($expr->name->toString());
+
+            if ($classShort === 'SchemaMigrationGuard' && in_array($method, ['isenabled', 'shouldautoload'], true)) {
+                return true;
+            }
+
+            if ($classShort === 'Config' && in_array($method, ['get', 'boolean'], true)) {
+                $firstArg = $expr->getArgs()[0] ?? null;
+
+                return $firstArg !== null && $firstArg->value instanceof String_ && $firstArg->value->value === self::CONFIG_KEY;
+            }
+        }
+
+        if ($expr instanceof MethodCall && $expr->name instanceof Identifier && in_array(strtolower($expr->name->toString()), ['get', 'boolean'], true)) {
+            $firstArg = $expr->getArgs()[0] ?? null;
+
+            return $firstArg !== null && $firstArg->value instanceof String_ && $firstArg->value->value === self::CONFIG_KEY;
         }
 
         return false;

@@ -15,6 +15,7 @@ use Packman\Extensions\Contracts\Persistence\WithDatabaseRegistration;
 use Packman\Extensions\Contracts\Persistence\WithSchema;
 use Packman\Extensions\Contracts\Runtime\WithFeatureFlags;
 use Packman\Extensions\Contracts\Runtime\WithLifecycleHooks;
+use Packman\Extensions\Contracts\Runtime\WithUpgradeHook;
 use Packman\Features\Data\FeatureFlagDefinition;
 use Packman\Modules\Contracts\Definition\ModuleDefinition;
 use Packman\Modules\Contracts\Registry\ModuleRegistry;
@@ -29,8 +30,9 @@ use Packman\Modules\Internal\Settings\CompiledSettingDefaultsProvider;
 use Packman\Modules\Tests\Stubs\Lifecycle\StubDisableHook;
 use Packman\Modules\Tests\Stubs\Lifecycle\StubEnableHook;
 use Packman\Modules\Tests\Stubs\Lifecycle\StubPurgeHook;
+use Packman\Modules\Tests\Stubs\Lifecycle\StubUpgradeHook;
 
-final class FacetedStubModule extends ModuleDefinition implements WithConfiguration, WithDatabaseRegistration, WithDatabaseSettings, WithFeatureFlags, WithLifecycleHooks, WithSchema
+final class FacetedStubModule extends ModuleDefinition implements WithConfiguration, WithDatabaseRegistration, WithDatabaseSettings, WithFeatureFlags, WithLifecycleHooks, WithSchema, WithUpgradeHook
 {
     use Configurable;
     use DeclaresFeatureFlags;
@@ -94,6 +96,11 @@ final class FacetedStubModule extends ModuleDefinition implements WithConfigurat
     {
         return StubPurgeHook::class;
     }
+
+    public function onUpgradeHook(): string
+    {
+        return StubUpgradeHook::class;
+    }
 }
 
 it('hydrates composable With* extension traits onto ModuleManifest and compiles them cleanly', function (): void {
@@ -113,13 +120,16 @@ it('hydrates composable With* extension traits onto ModuleManifest and compiles 
         ->and($manifest->featureFlags[0]->key)->toBe('fcr.pipelines')
         ->and($manifest->onEnableHook)->toBe(StubEnableHook::class)
         ->and($manifest->onDisableHook)->toBe(StubDisableHook::class)
-        ->and($manifest->onPurgeHook)->toBe(StubPurgeHook::class);
+        ->and($manifest->onPurgeHook)->toBe(StubPurgeHook::class)
+        ->and($manifest->onUpgradeHook)->toBe(StubUpgradeHook::class);
 
     $compiled = (new RegistryCompiler)->compile($manifests, []);
+    $compiledModule = CompiledModule::fromArray(CompiledModule::fromManifest($manifest)->toArray());
     expect($compiled->settings)->toHaveCount(2)
         ->and($compiled->settings[0]->namespace)->toBe('fcr')
         ->and($compiled->settings[0]->definition->sensitive)->toBeTrue()
-        ->and($compiled->featureFlags)->toHaveCount(1);
+        ->and($compiled->featureFlags)->toHaveCount(1)
+        ->and($compiledModule->onUpgradeHook)->toBe(StubUpgradeHook::class);
 });
 
 it('discovers modules across configurable packageTypes and extraKeys in installed.json', function (): void {

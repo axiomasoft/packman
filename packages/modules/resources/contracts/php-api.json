@@ -1008,6 +1008,45 @@
             "enum_cases": [],
             "spi_kind": "implement"
         },
+        "Packman\\Modules\\Contracts\\Lifecycle\\UpgradeHook": {
+            "kind": "interface",
+            "layer": "spi",
+            "since": "1.0",
+            "final": false,
+            "readonly": false,
+            "abstract": false,
+            "extends": [],
+            "implements": [],
+            "uses": [],
+            "doc": [],
+            "methods": {
+                "__invoke": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [
+                        {
+                            "name": "ctx",
+                            "type": "Packman\\Modules\\Data\\Lifecycle\\ModuleRuntimeContext",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "flags": 0
+                        }
+                    ],
+                    "return": "void",
+                    "doc": []
+                }
+            },
+            "properties": {},
+            "constants": [],
+            "enum_backing": null,
+            "enum_cases": [],
+            "spi_kind": "implement"
+        },
         "Packman\\Modules\\Contracts\\Registry\\ModuleRegistry": {
             "kind": "interface",
             "layer": "spi",
@@ -1490,6 +1529,15 @@
                         },
                         {
                             "name": "onPurgeHook",
+                            "type": "?string",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "null",
+                            "flags": 1
+                        },
+                        {
+                            "name": "onUpgradeHook",
                             "type": "?string",
                             "by_reference": false,
                             "variadic": false,
@@ -5471,6 +5519,26 @@
                     "return": "self",
                     "doc": []
                 },
+                "onUpgrade": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [
+                        {
+                            "name": "hookClass",
+                            "type": "string",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "flags": 0
+                        }
+                    ],
+                    "return": "self",
+                    "doc": []
+                },
                 "panelProviders": {
                     "visibility": "public",
                     "static": false,
@@ -5742,6 +5810,16 @@
                     "hooks": []
                 },
                 "onPurgeHook": {
+                    "flags": 1,
+                    "type": "?string",
+                    "readonly": false,
+                    "visibility": "public",
+                    "static": false,
+                    "default": "null",
+                    "doc": [],
+                    "hooks": []
+                },
+                "onUpgradeHook": {
                     "flags": 1,
                     "type": "?string",
                     "readonly": false,

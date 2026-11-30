@@ -33,6 +33,12 @@ trait HasLifecycleHooks
     }
 
     /** @return class-string|null */
+    public function onUpgradeHook(): ?string
+    {
+        return null;
+    }
+
+    /** @return class-string|null */
     public function removalGuard(): ?string
     {
         return null;

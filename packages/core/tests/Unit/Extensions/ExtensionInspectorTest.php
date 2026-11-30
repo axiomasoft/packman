@@ -24,6 +24,7 @@ use Packman\Extensions\Contracts\Persistence\WithSchema;
 use Packman\Extensions\Contracts\Runtime\WithDiagnostics;
 use Packman\Extensions\Contracts\Runtime\WithFeatureFlags;
 use Packman\Extensions\Contracts\Runtime\WithLifecycleHooks;
+use Packman\Extensions\Contracts\Runtime\WithUpgradeHook;
 use Packman\Extensions\ExtensionInspector;
 use Packman\Features\Data\FeatureFlagDefinition;
 use PHPUnit\Framework\TestCase;
@@ -132,6 +133,7 @@ final class ExtensionInspectorTest extends TestCase
         self::assertNull($profile->onEnableHook);
         self::assertNull($profile->onDisableHook);
         self::assertNull($profile->onPurgeHook);
+        self::assertNull($profile->onUpgradeHook);
         self::assertNull($profile->removalGuard);
         self::assertSame([], $profile->healthChecks);
         self::assertSame([], $profile->problemProviders);
@@ -142,7 +144,7 @@ final class ExtensionInspectorTest extends TestCase
 
     public function test_inspects_custom_facet_values(): void
     {
-        $extension = new class implements WithCapabilities, WithDatabaseRegistration, WithLifecycleHooks, WithPanels, WithSlots
+        $extension = new class implements WithCapabilities, WithDatabaseRegistration, WithLifecycleHooks, WithPanels, WithSlots, WithUpgradeHook
         {
             use ContributesToSlots;
             use HasLifecycleHooks;
@@ -186,6 +188,12 @@ final class ExtensionInspectorTest extends TestCase
             }
 
             /** @return class-string */
+            public function onUpgradeHook(): string
+            {
+                return stdClass::class;
+            }
+
+            /** @return class-string */
             public function removalGuard(): string
             {
                 return stdClass::class;
@@ -205,6 +213,7 @@ final class ExtensionInspectorTest extends TestCase
         self::assertSame([stdClass::class => stdClass::class], $profile->providedCapabilities);
         self::assertSame('handler', $profile->definedSlots[stdClass::class]['kind']);
         self::assertCount(1, $profile->slotContributions);
+        self::assertSame(stdClass::class, $profile->onUpgradeHook);
         self::assertSame(stdClass::class, $profile->removalGuard);
         self::assertSame([stdClass::class], $profile->panelProviders);
     }

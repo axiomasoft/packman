@@ -324,7 +324,9 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
 
     public function upgrade(string $module): void
     {
-        $this->db()->transaction(function () use ($module): void {
+        $tenant = $this->tenantContextResolver->current();
+
+        $this->db()->transaction(function () use ($module, $tenant): void {
             $this->lock($module);
 
             $current = $this->currentRow($module);
@@ -338,16 +340,28 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
                 throw InvalidStateTransitionException::upgradeRequiresEnabled(module: $module, state: $current->state);
             }
 
+            $upgradeHook = $this->manifestFor($module)->onUpgradeHook;
+
+            if ($upgradeHook !== null && $tenant === null) {
+                throw new ScopeUnavailableException;
+            }
+
             $migration = $this->runModuleMigrations($module);
             $codeVersion = $this->codeVersion($module);
 
+            if ($migration['error'] === null && $upgradeHook !== null) {
+                try {
+                    $context = new ModuleRuntimeContext(module: $module, tenant: $tenant, records: $this->records);
+                    $this->invokeHook(hookClass: $upgradeHook, context: $context);
+                } catch (Throwable $e) {
+                    $migration['error'] = $e;
+                }
+            }
+
             // All-or-nothing, symmetric to enable(): a failing
-            // catch-up migration aborts the WHOLE transition — migrations 1..K,
-            // the version/schema_version bump and the log row all roll back — and
-            // surfaces to the caller. The older code committed
-            // `schema_version=end(ran)` and logged 'failed' WITHOUT rethrowing,
-            // leaving the module silently half-migrated and the caller none the
-            // wiser (the symmetric silent-failure this closes).
+            // catch-up migration or upgrade hook aborts the WHOLE transition — migrations 1..K,
+            // hook work, the version/schema_version bump and the log row all roll back — and
+            // surfaces to the caller.
             if ($migration['error'] instanceof Throwable) {
                 throw new ModuleUpgradeFailedException(module: $module, previous: $migration['error']);
             }

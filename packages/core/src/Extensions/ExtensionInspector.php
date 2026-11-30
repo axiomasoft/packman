@@ -15,6 +15,7 @@ use Packman\Extensions\Contracts\Persistence\WithSchema;
 use Packman\Extensions\Contracts\Runtime\WithDiagnostics;
 use Packman\Extensions\Contracts\Runtime\WithFeatureFlags;
 use Packman\Extensions\Contracts\Runtime\WithLifecycleHooks;
+use Packman\Extensions\Contracts\Runtime\WithUpgradeHook;
 use Packman\Extensions\Data\ExtensionFacetProfile;
 
 /**
@@ -25,6 +26,16 @@ final class ExtensionInspector
 {
     public static function inspect(object $extension): ExtensionFacetProfile
     {
+        $onUpgradeHook = null;
+
+        if ($extension instanceof WithUpgradeHook) {
+            $onUpgradeHook = $extension->onUpgradeHook();
+        } elseif ($extension instanceof WithLifecycleHooks && method_exists($extension, 'onUpgradeHook')) {
+            /** @var callable(): (class-string|null) $resolver */
+            $resolver = [$extension, 'onUpgradeHook'];
+            $onUpgradeHook = $resolver();
+        }
+
         return new ExtensionFacetProfile(
             hasConfiguration: $extension instanceof WithConfiguration,
             configRoot: $extension instanceof WithConfiguration ? $extension->configRoot() : null,
@@ -56,6 +67,7 @@ final class ExtensionInspector
             problemProviders: $extension instanceof WithDiagnostics ? $extension->problemProviders() : [],
             panelProviders: $extension instanceof WithPanels ? $extension->panelProviders() : [],
             featureFlags: $extension instanceof WithFeatureFlags ? $extension->featureFlags() : [],
+            onUpgradeHook: $onUpgradeHook,
         );
     }
 }

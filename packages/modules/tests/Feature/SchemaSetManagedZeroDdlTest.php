@@ -15,12 +15,14 @@ use Packman\Modules\Contracts\Definition\ModuleDefinition;
 use Packman\Modules\Contracts\Lifecycle\ModuleLifecycle;
 use Packman\Modules\Contracts\Lifecycle\PurgeHook;
 use Packman\Modules\Contracts\Lifecycle\RecordsRegistrar;
+use Packman\Modules\Contracts\Lifecycle\UpgradeHook;
 use Packman\Modules\Contracts\Registry\ModuleRegistry;
 use Packman\Modules\Data\Compiler\CompiledModule;
 use Packman\Modules\Data\Lifecycle\ModuleManifest;
 use Packman\Modules\Data\Lifecycle\ModuleRuntimeContext;
 use Packman\Modules\Enums\Lifecycle\DisableReason;
 use Packman\Modules\Enums\Lifecycle\ModuleState;
+use Packman\Modules\Exceptions\Lifecycle\ModuleUpgradeFailedException;
 use Packman\Modules\Internal\Discovery\ModuleDiscovery;
 use Packman\Modules\Internal\Lifecycle\DatabaseModuleStateReader;
 use Packman\Modules\Internal\Registry\CompiledModuleRegistry;
@@ -57,10 +59,31 @@ beforeEach(function (): void {
     };
     $this->app->instance($this->purgeRecorder::class, $this->purgeRecorder);
 
+    $this->upgradeRecorder = new class implements UpgradeHook
+    {
+        public int $invocations = 0;
+
+        public bool $shouldFail = false;
+
+        public function __invoke(ModuleRuntimeContext $ctx): void
+        {
+            $this->invocations++;
+            $ctx->records->claim($ctx->module, 'setting', 'upgrade_step', ['version' => '1.1.0']);
+
+            if ($this->shouldFail) {
+                throw new RuntimeException('boom during upgrade hook');
+            }
+        }
+    };
+    $this->app->instance($this->upgradeRecorder::class, $this->upgradeRecorder);
+
     $purgeClass = $this->purgeRecorder::class;
+    $upgradeClass = $this->upgradeRecorder::class;
     $managedModule = new class extends ModuleDefinition
     {
         public static string $purgeHookClass = '';
+
+        public static string $upgradeHookClass = '';
 
         public function manifest(): ModuleManifest
         {
@@ -69,10 +92,12 @@ beforeEach(function (): void {
                 ->tablePrefix('sba')
                 ->onEnable(StubEnableHook::class)
                 ->onDisable(StubDisableHook::class)
-                ->onPurge(self::$purgeHookClass);
+                ->onPurge(self::$purgeHookClass)
+                ->onUpgrade(self::$upgradeHookClass);
         }
     };
     $managedModule::$purgeHookClass = $purgeClass;
+    $managedModule::$upgradeHookClass = $upgradeClass;
     $this->app->instance(ModuleDiscovery::class, new ModuleDiscovery(fallbackModules: [
         $managedModule::class,
     ]));
@@ -91,6 +116,7 @@ beforeEach(function (): void {
             onEnableHook: StubEnableHook::class,
             onDisableHook: StubDisableHook::class,
             onPurgeHook: $purgeClass,
+            onUpgradeHook: $upgradeClass,
         ),
     ]);
 
@@ -157,6 +183,21 @@ it('executes zero runtime DDL across enable, upgrade, and uninstall with data re
     resolve(RecordsRegistrar::class)->claim('packman/stub-base', 'table', $preexistingTable);
 
     app()->instance('modules.wiring', [
+        'codeVersions' => ['packman/stub-base' => '1.0.5'],
+        'migrationPaths' => ['packman/stub-base' => $migrationsPath],
+    ]);
+    app()->forgetInstance(ModuleLifecycle::class);
+    $lifecycle = resolve(ModuleLifecycle::class);
+
+    // Failing onUpgradeHook rolls back hook records and version bump atomically.
+    $this->upgradeRecorder->shouldFail = true;
+    expect(fn () => $lifecycle->upgrade('packman/stub-base'))->toThrow(ModuleUpgradeFailedException::class);
+    expect($lifecycle->status('packman/stub-base')->dbVersion)->toBe('1.0.0')
+        ->and($pg->table('mod_records')->where('module_name', 'packman/stub-base')->where('record_type', 'setting')->where('reference', 'upgrade_step')->exists())->toBeFalse();
+
+    $this->upgradeRecorder->shouldFail = false;
+
+    app()->instance('modules.wiring', [
         'codeVersions' => ['packman/stub-base' => '1.1.0'],
         'migrationPaths' => ['packman/stub-base' => $migrationsPath],
     ]);
@@ -164,7 +205,9 @@ it('executes zero runtime DDL across enable, upgrade, and uninstall with data re
     $lifecycle = resolve(ModuleLifecycle::class);
 
     $lifecycle->upgrade('packman/stub-base');
-    expect($lifecycle->status('packman/stub-base')->dbVersion)->toBe('1.1.0');
+    expect($lifecycle->status('packman/stub-base')->dbVersion)->toBe('1.1.0')
+        ->and($this->upgradeRecorder->invocations)->toBe(2)
+        ->and($pg->table('mod_records')->where('module_name', 'packman/stub-base')->where('record_type', 'setting')->where('reference', 'upgrade_step')->exists())->toBeTrue();
 
     $lifecycle->disable('packman/stub-base', DisableReason::Manual);
     $lifecycle->uninstall('packman/stub-base', keepData: false);

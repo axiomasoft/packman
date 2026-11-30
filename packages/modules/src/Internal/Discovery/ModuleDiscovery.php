@@ -98,6 +98,10 @@ final readonly class ModuleDiscovery implements \Packman\Modules\Contracts\Defin
             $manifest->onPurge($facets->onPurgeHook);
         }
 
+        if ($manifest->onUpgradeHook === null && $facets->onUpgradeHook !== null && class_exists($facets->onUpgradeHook)) {
+            $manifest->onUpgrade($facets->onUpgradeHook);
+        }
+
         if ($manifest->panelProviders === [] && $facets->panelProviders !== []) {
             $manifest->panelProviders($facets->panelProviders);
         }
