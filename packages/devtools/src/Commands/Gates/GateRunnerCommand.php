@@ -14,7 +14,7 @@ use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 
-/** Executes all 16 Packman quality gates (or a filtered subset via --only) against packman.json. */
+/** Executes all 18 Packman quality gates (or a filtered subset via --only) against packman.json. */
 #[Api(since: '1.0')]
 #[AsCommand(name: 'gate', description: 'Run all architecture, boundary, contract, and quality gates.')]
 final class GateRunnerCommand extends Command

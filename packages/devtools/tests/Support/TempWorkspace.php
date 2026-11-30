@@ -58,8 +58,11 @@ final class TempWorkspace
         }
     }
 
-    /** @param list<array<string, mixed>> $packages */
-    public function writePackmanJson(array $packages): string
+    /**
+     * @param  list<array<string, mixed>>  $packages
+     * @param  array<string, mixed>  $extraGates
+     */
+    public function writePackmanJson(array $packages, array $extraGates = []): string
     {
         return $this->writeJson('packman.json', [
             'schema_version' => 1,
@@ -69,13 +72,13 @@ final class TempWorkspace
             'phpstan_level' => 'max',
             'provider_max_lines' => 80,
             'packages' => $packages,
-            'gates' => [
+            'gates' => array_merge([
                 'strict_ownership' => true,
                 'provider_size_limit' => 80,
                 'disallow_internal_cross_imports' => true,
                 'require_api_manifest' => true,
                 'error_urn_prefix' => 'urn:packman:problem:',
-            ],
+            ], $extraGates),
         ]);
     }
 

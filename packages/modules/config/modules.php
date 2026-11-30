@@ -32,4 +32,6 @@ return [
     'registry_schema' => 'packman-registry/1',
 
     'compile_command' => 'modules:compile',
+
+    'ddl_mode' => env('PACKMAN_MODULES_DDL_MODE', 'runtime_ddl'),
 ];
