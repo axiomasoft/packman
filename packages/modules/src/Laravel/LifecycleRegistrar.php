@@ -170,6 +170,7 @@ final class LifecycleRegistrar implements PackageRegistrar
             modulesTable: $options->modulesTable,
             recordsTable: $options->recordsTable,
             lifecycleLogTable: $options->lifecycleLogTable,
+            ddlMode: $options->ddlMode,
         );
     }
 }

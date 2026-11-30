@@ -34,6 +34,7 @@ final readonly class ModulesOptions implements OptionsFactory
         public string $lifecycleLogTable = 'mod_lifecycle_log',
         public string $registrySchema = 'packman-registry/1',
         public string $compileCommand = 'modules:compile',
+        public string $ddlMode = 'runtime_ddl',
     ) {}
 
     /** @param  array<array-key, mixed>  $config */
@@ -71,6 +72,7 @@ final readonly class ModulesOptions implements OptionsFactory
 
         $registrySchema = self::nonEmpty(violations: $violations, path: 'registry_schema', value: $config['registry_schema'] ?? 'packman-registry/1');
         $compileCommand = self::nonEmpty(violations: $violations, path: 'compile_command', value: $config['compile_command'] ?? 'modules:compile');
+        $ddlMode = self::ddlMode(violations: $violations, path: 'ddl_mode', value: $config['ddl_mode'] ?? 'runtime_ddl');
 
         $violations->failIfAny();
 
@@ -90,7 +92,19 @@ final readonly class ModulesOptions implements OptionsFactory
             lifecycleLogTable: $lifecycleLogTable,
             registrySchema: $registrySchema,
             compileCommand: $compileCommand,
+            ddlMode: $ddlMode,
         );
+    }
+
+    private static function ddlMode(ConfigurationValidator $violations, string $path, mixed $value): string
+    {
+        if (is_string($value) && in_array($value, ['runtime_ddl', 'schema_set_managed'], true)) {
+            return $value;
+        }
+
+        $violations->add(path: $path, message: 'must be "runtime_ddl" or "schema_set_managed"');
+
+        return 'runtime_ddl';
     }
 
     private static function nonEmpty(ConfigurationValidator $violations, string $path, mixed $value): string

@@ -12,6 +12,7 @@ use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Migrations\Migrator;
 use Illuminate\Support\Str;
+use InvalidArgumentException;
 use LogicException;
 use Packman\Attributes\Internal;
 use Packman\Context\Contracts\ActorResolverInterface;
@@ -77,6 +78,10 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
 
     private const string LOG_TABLE = 'mod_lifecycle_log';
 
+    public const string DDL_MODE_RUNTIME = 'runtime_ddl';
+
+    public const string DDL_MODE_SCHEMA_SET_MANAGED = 'schema_set_managed';
+
     /**
      * @param  array<string, string>  $codeVersions
      * @param  array<string, string>  $migrationPaths
@@ -101,7 +106,17 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
         private string $modulesTable = self::MODULES_TABLE,
         private string $recordsTable = self::RECORDS_TABLE,
         private string $lifecycleLogTable = self::LOG_TABLE,
-    ) {}
+        private string $ddlMode = self::DDL_MODE_RUNTIME,
+    ) {
+        if (! in_array($this->ddlMode, [self::DDL_MODE_RUNTIME, self::DDL_MODE_SCHEMA_SET_MANAGED], true)) {
+            throw new InvalidArgumentException(sprintf('Unsupported ddl_mode [%s].', $this->ddlMode));
+        }
+    }
+
+    private function isSchemaSetManaged(): bool
+    {
+        return $this->ddlMode === self::DDL_MODE_SCHEMA_SET_MANAGED;
+    }
 
     private function db(): Connection
     {
@@ -375,7 +390,9 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
             // scratch ("purged → enabled: как первый"). Forgetting the
             // migration history is what makes that re-run actually apply the DDL
             // again instead of skipping it as already-ran.
-            $this->forgetModuleMigrations($module);
+            if (! $this->isSchemaSetManaged()) {
+                $this->forgetModuleMigrations($module);
+            }
             $this->db()->table($this->recordsTable)->where('module_name', $module)->delete();
             $this->db()->table($this->modulesTable)->where('name', $module)->delete();
         });
@@ -474,29 +491,31 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
         $context = new ModuleRuntimeContext(module: $module, tenant: $tenant, records: $this->records);
         $this->invokeHook(hookClass: $this->manifestFor($module)->onPurgeHook, context: $context);
 
-        // Tear every owned object down in REVERSE creation order (`seq`,
-        // not the clock), across ALL claim types, so FK children drop
-        // before parents and no schema object (table/column/index) is orphaned.
-        $claims = $this->db()->table($this->recordsTable)
-            ->where('module_name', $module)
-            ->orderByDesc('seq')
-            ->get(['record_type', 'reference']);
-
         $droppedTables = [];
 
-        foreach ($claims as $claim) {
-            assert(is_string($claim->reference));
-            match ($claim->record_type) {
-                'table' => $this->dropOwnedTable(table: $claim->reference, droppedTables: $droppedTables),
-                'column' => $this->dropOwnedColumn($claim->reference),
-                'index' => $this->dropOwnedIndex($claim->reference),
-                // role/permission/menu/setting/seed/blueprint/feature_flag/other
-                // are logical claims with no core-owned schema sink in P1 (roles
-                // are aut_* in P2, menus land later): their teardown is the
-                // PurgeHook above + the ownership-row delete below. They carry no
-                // information_schema footprint, so the "0 orphans" AC still holds.
-                default => null,
-            };
+        if (! $this->isSchemaSetManaged()) {
+            // Tear every owned object down in REVERSE creation order (`seq`,
+            // not the clock), across ALL claim types, so FK children drop
+            // before parents and no schema object (table/column/index) is orphaned.
+            $claims = $this->db()->table($this->recordsTable)
+                ->where('module_name', $module)
+                ->orderByDesc('seq')
+                ->get(['record_type', 'reference']);
+
+            foreach ($claims as $claim) {
+                assert(is_string($claim->reference));
+                match ($claim->record_type) {
+                    'table' => $this->dropOwnedTable(table: $claim->reference, droppedTables: $droppedTables),
+                    'column' => $this->dropOwnedColumn($claim->reference),
+                    'index' => $this->dropOwnedIndex($claim->reference),
+                    // role/permission/menu/setting/seed/blueprint/feature_flag/other
+                    // are logical claims with no core-owned schema sink in P1 (roles
+                    // are aut_* in P2, menus land later): their teardown is the
+                    // PurgeHook above + the ownership-row delete below. They carry no
+                    // information_schema footprint, so the "0 orphans" AC still holds.
+                    default => null,
+                };
+            }
         }
 
         $this->db()->table($this->recordsTable)->where('module_name', $module)->delete();
@@ -630,6 +649,10 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
      */
     private function runModuleMigrations(string $module): array
     {
+        if ($this->isSchemaSetManaged()) {
+            return ['ran' => [], 'error' => null];
+        }
+
         $path = $this->migrationPaths[$module] ?? null;
 
         if ($path === null) {

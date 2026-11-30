@@ -92,22 +92,27 @@ final readonly class SqlSavedViewRepository implements SavedViewRepository
 
     public function delete(ViewContext $context, string $viewId): void
     {
-        $this->db()->transaction(function () use ($context, $viewId): void {
-            $initial = $this->db()->table($this->viewsTable())->where('id', $viewId)->first();
+        $initial = $this->db()->table($this->viewsTable())->where('id', $viewId)->first();
 
-            if ($initial === null) {
-                return;
-            }
+        if ($initial === null) {
+            return;
+        }
 
-            $scope = $this->scopeFrom($initial);
-            $scopeKey = Value::text(Value::field(row: $initial, name: 'scope_key'));
-            $this->authorize(context: $context, action: ViewAction::Delete, scope: $scope, viewId: $viewId);
+        $scope = $this->scopeFrom($initial);
+        $scopeKey = Value::text(Value::field(row: $initial, name: 'scope_key'));
+        $this->authorize(context: $context, action: ViewAction::Delete, scope: $scope, viewId: $viewId);
+
+        $this->db()->transaction(function () use ($viewId, $scope, $scopeKey): void {
             $this->lockScope(scope: $scope, scopeKey: $scopeKey);
 
             $row = $this->db()->table($this->viewsTable())->where('id', $viewId)->lockForUpdate()->first();
 
             if ($row === null) {
                 return;
+            }
+
+            if (! $this->matchesAuthorizedScope(row: $row, scope: $scope, scopeKey: $scopeKey)) {
+                throw SavedViewException::conflict();
             }
 
             $this->db()->table($this->viewsTable())->where('id', $viewId)->delete();
@@ -124,22 +129,27 @@ final readonly class SqlSavedViewRepository implements SavedViewRepository
 
     public function setDefault(ViewContext $context, string $viewId): SavedViewRef
     {
-        return $this->db()->transaction(function () use ($context, $viewId): SavedViewRef {
-            $initial = $this->db()->table($this->viewsTable())->where('id', $viewId)->first();
+        $initial = $this->db()->table($this->viewsTable())->where('id', $viewId)->first();
 
-            if ($initial === null) {
-                throw SavedViewException::notFound();
-            }
+        if ($initial === null) {
+            throw SavedViewException::notFound();
+        }
 
-            $scope = $this->scopeFrom($initial);
-            $scopeKey = Value::text(Value::field(row: $initial, name: 'scope_key'));
-            $this->authorize(context: $context, action: ViewAction::SetDefault, scope: $scope, viewId: $viewId);
+        $scope = $this->scopeFrom($initial);
+        $scopeKey = Value::text(Value::field(row: $initial, name: 'scope_key'));
+        $this->authorize(context: $context, action: ViewAction::SetDefault, scope: $scope, viewId: $viewId);
+
+        return $this->db()->transaction(function () use ($viewId, $scope, $scopeKey): SavedViewRef {
             $this->lockScope(scope: $scope, scopeKey: $scopeKey);
 
             $row = $this->db()->table($this->viewsTable())->where('id', $viewId)->lockForUpdate()->first();
 
             if ($row === null) {
                 throw SavedViewException::notFound();
+            }
+
+            if (! $this->matchesAuthorizedScope(row: $row, scope: $scope, scopeKey: $scopeKey)) {
+                throw SavedViewException::conflict();
             }
 
             $this->db()->table($this->viewsTable())->where('entity_code', $row->entity_code)->where('scope_key', $row->scope_key)->update(['is_default' => false, 'default_scope_key' => null]);
@@ -203,6 +213,17 @@ final readonly class SqlSavedViewRepository implements SavedViewRepository
             'created_at' => $now,
             'updated_at' => $now,
         ];
+    }
+
+    private function matchesAuthorizedScope(object $row, ViewScope $scope, string $scopeKey): bool
+    {
+        $lockedScope = $this->scopeFrom($row);
+
+        return Value::text(Value::field(row: $row, name: 'scope_key')) === $scopeKey
+            && $lockedScope->entityHandle === $scope->entityHandle
+            && $lockedScope->workspaceId === $scope->workspaceId
+            && $lockedScope->ownerKind === $scope->ownerKind
+            && $lockedScope->ownerId === $scope->ownerId;
     }
 
     private function authorize(ViewContext $context, ViewAction $action, ViewScope $scope, ?string $viewId): void

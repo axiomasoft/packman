@@ -8,6 +8,7 @@ use Packman\DevTools\Gates\Architecture\ModuleLayoutGate;
 use Packman\DevTools\Gates\Architecture\OwnershipGate;
 use Packman\DevTools\Gates\Architecture\PackageGraphGate;
 use Packman\DevTools\Gates\Boundaries\ConfigCompositionGate;
+use Packman\DevTools\Gates\Boundaries\MigrationLoadingGate;
 use Packman\DevTools\Gates\Boundaries\ProviderSizeGate;
 use Packman\DevTools\Gates\Boundaries\RuntimeGlobalsGate;
 use Packman\DevTools\Gates\Boundaries\TableOwnershipGate;
@@ -19,6 +20,7 @@ use Packman\DevTools\Gates\Contracts\SchemaGate;
 use Packman\DevTools\Gates\Quality\NamingGate;
 use Packman\DevTools\Gates\Quality\PackageDocsGate;
 use Packman\DevTools\Gates\Quality\QualityCeilingGuard;
+use Packman\DevTools\Gates\Quality\ZeroLeakageGate;
 use Packman\DevTools\Gates\Runner\GateRunner;
 use Packman\DevTools\Generators\Contracts\ApiManifestGenerator;
 use Packman\DevTools\Tests\Support\TempWorkspace;
@@ -94,7 +96,7 @@ it('shares the target Composer loader across gates and releases it when a gate f
     }
 });
 
-it('passes all 16 gates on a valid fixture monorepo when contracts match', function (): void {
+it('passes all 18 gates on a valid fixture monorepo when contracts match', function (): void {
     $ws = new TempWorkspace;
 
     try {
@@ -109,7 +111,7 @@ it('passes all 16 gates on a valid fixture monorepo when contracts match', funct
         ], write: true);
 
         $results = GateRunner::default()->run($ws->root);
-        expect($results)->toHaveCount(16);
+        expect($results)->toHaveCount(18);
 
         foreach ($results as $result) {
             expect($result->passed)->toBeTrue("Gate [{$result->gateId}] failed: ".implode('; ', $result->violations));
@@ -445,11 +447,100 @@ PHP);
         ], write: true);
 
         $results = GateRunner::default()->run($ws->root);
-        expect($results)->toHaveCount(16);
+        expect($results)->toHaveCount(18);
 
         foreach ($results as $result) {
             expect($result->passed)->toBeTrue("Gate [{$result->gateId}] failed: ".implode('; ', $result->violations));
         }
+    } finally {
+        $ws->cleanup();
+    }
+});
+
+it('catches planted violations in migration-loading and zero-leakage gates with exact file and line diagnostics', function (): void {
+    $ws = new TempWorkspace('packman-gates-17-18-');
+
+    try {
+        $ws->seedSchemasFromRepo(packmanRepoRoot());
+        $pkg = $ws->seedCleanMonorepoPackage('acme/guarded', 'packages/guarded', 'Acme\\Guarded\\', 'laravel-package', 'L2');
+        $ws->writePackmanJson([$pkg], [
+            'zero_leakage' => [
+                'forbidden_literals' => ['acme_forbidden_host_token'],
+            ],
+        ]);
+
+        // 1) Guarded ServiceProvider + SchemaMigrationGuard passes migration-loading
+        $ws->write('packages/guarded/src/GuardedServiceProvider.php', <<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+namespace Acme\Guarded;
+
+use Illuminate\Support\ServiceProvider;
+use Packman\Schema\SchemaMigrationGuard;
+
+final class GuardedServiceProvider extends ServiceProvider
+{
+    public function boot(): void
+    {
+        if (config('packman.schema.auto_load_migrations', true) === true) {
+            $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+        }
+
+        if (SchemaMigrationGuard::shouldAutoLoad($this->app)) {
+            $this->loadMigrationsFrom(__DIR__.'/../database/migrations/extra');
+        }
+    }
+}
+PHP);
+
+        $cleanResults = runGateIds($ws, (new MigrationLoadingGate)->id(), (new ZeroLeakageGate)->id());
+        expect($cleanResults['migration-loading']->passed)->toBeTrue()
+            ->and($cleanResults['zero-leakage']->passed)->toBeTrue();
+
+        // 2) Planted unguarded loadMigrationsFrom() fails closed with file:line
+        $ws->write('packages/guarded/src/GuardedServiceProvider.php', <<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+namespace Acme\Guarded;
+
+use Illuminate\Support\ServiceProvider;
+
+final class GuardedServiceProvider extends ServiceProvider
+{
+    public function boot(): void
+    {
+        $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+    }
+}
+PHP);
+
+        // 3) Planted synthetic neutral forbidden token in PHP and SQL fails closed with file:line
+        $ws->write('packages/guarded/src/Data/SampleConfig.php', <<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+namespace Acme\Guarded\Data;
+
+final class SampleConfig
+{
+    public const string HOST = 'acme_forbidden_host_token.internal';
+}
+PHP);
+        $ws->write('packages/guarded/database/migrations/2026_11_01_000001_seed.sql', "-- acme_forbidden_host_token\n");
+
+        $failedResults = runGateIds($ws, (new MigrationLoadingGate)->id(), (new ZeroLeakageGate)->id());
+        expect($failedResults['migration-loading']->passed)->toBeFalse()
+            ->and(implode("\n", $failedResults['migration-loading']->violations))
+            ->toContain('packages/guarded/src/GuardedServiceProvider.php:13')
+            ->and($failedResults['zero-leakage']->passed)->toBeFalse()
+            ->and(implode("\n", $failedResults['zero-leakage']->violations))
+            ->toContain('packages/guarded/src/Data/SampleConfig.php:9')
+            ->toContain('packages/guarded/database/migrations/2026_11_01_000001_seed.sql:1');
     } finally {
         $ws->cleanup();
     }
