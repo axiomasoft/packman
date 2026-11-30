@@ -10,10 +10,11 @@ use Packman\Modules\Contracts\Lifecycle\DisableHook;
 use Packman\Modules\Contracts\Lifecycle\EnableHook;
 use Packman\Modules\Contracts\Lifecycle\PurgeHook;
 use Packman\Modules\Contracts\Lifecycle\RecordsRegistrar;
+use Packman\Modules\Contracts\Lifecycle\UpgradeHook;
 
 /**
  * Payload passed to {@see EnableHook}/{@see DisableHook}/
- * {@see PurgeHook}: which module, for which tenant, with the
+ * {@see UpgradeHook}/{@see PurgeHook}: which module, for which tenant, with the
  * registrar the hook must use to claim/release anything it creates.
  */
 #[Api(since: '1.0')]
