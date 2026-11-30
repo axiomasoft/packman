@@ -14,6 +14,8 @@ use PhpParser\Node\Arg;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Expr\ArrowFunction;
 use PhpParser\Node\Expr\Assign;
+use PhpParser\Node\Expr\AssignOp;
+use PhpParser\Node\Expr\AssignRef;
 use PhpParser\Node\Expr\BinaryOp\BooleanAnd;
 use PhpParser\Node\Expr\BinaryOp\BooleanOr;
 use PhpParser\Node\Expr\BinaryOp\Equal;
@@ -28,6 +30,10 @@ use PhpParser\Node\Expr\Closure;
 use PhpParser\Node\Expr\ConstFetch;
 use PhpParser\Node\Expr\FuncCall;
 use PhpParser\Node\Expr\MethodCall;
+use PhpParser\Node\Expr\PostDec;
+use PhpParser\Node\Expr\PostInc;
+use PhpParser\Node\Expr\PreDec;
+use PhpParser\Node\Expr\PreInc;
 use PhpParser\Node\Expr\StaticCall;
 use PhpParser\Node\Expr\Ternary;
 use PhpParser\Node\Expr\Throw_;
@@ -48,6 +54,7 @@ use PhpParser\Node\Stmt\If_;
 use PhpParser\Node\Stmt\Return_;
 use PhpParser\Node\Stmt\Switch_;
 use PhpParser\Node\Stmt\TryCatch;
+use PhpParser\Node\Stmt\Unset_;
 use PhpParser\Node\Stmt\While_;
 use PhpParser\NodeFinder;
 use PhpParser\NodeTraverser;
@@ -189,7 +196,7 @@ final readonly class MigrationLoadingGate implements QualityGate
         array $stmts,
         bool $guarded,
         array $packagePhpFiles,
-        array $varGuards = [],
+        array &$varGuards = [],
         ?callable $matchesTarget = null,
     ): array {
         $matchesTarget ??= static fn (Node $node): bool => $node instanceof MethodCall
@@ -198,41 +205,60 @@ final readonly class MigrationLoadingGate implements QualityGate
 
         $lines = [];
         $effectiveGuard = $guarded;
-        $localVars = $varGuards;
+        $localVars = &$varGuards;
 
         foreach ($stmts as $stmt) {
             if ($stmt instanceof If_) {
+                $this->invalidateWrites($stmt->cond, $localVars);
                 $condRequiresEnabled = self::impliesEnabledWhenTrue($stmt->cond, $localVars);
                 $condFalseRequiresEnabled = self::impliesEnabledWhenFalse($stmt->cond, $localVars);
+                $thenVars = $localVars;
+                $lines = array_merge($lines, $this->findUnguardedCallLines($stmt->stmts, $effectiveGuard || $condRequiresEnabled, $packagePhpFiles, $thenVars, $matchesTarget));
 
                 if ($condFalseRequiresEnabled && $stmt->else === null && $stmt->elseifs === [] && $this->alwaysTerminates($stmt->stmts)) {
-                    $lines = array_merge($lines, $this->findUnguardedCallLines($stmt->stmts, $effectiveGuard || $condRequiresEnabled, $packagePhpFiles, $localVars, $matchesTarget));
                     $effectiveGuard = true;
 
                     continue;
                 }
 
-                $lines = array_merge($lines, $this->findUnguardedCallLines($stmt->stmts, $effectiveGuard || $condRequiresEnabled, $packagePhpFiles, $localVars, $matchesTarget));
+                $continuing = [];
 
+                if (! $this->alwaysTerminates($stmt->stmts)) {
+                    $continuing[] = $thenVars;
+                }
                 $priorFalseImpliesEnabled = $condFalseRequiresEnabled;
 
                 foreach ($stmt->elseifs as $elseif) {
+                    $this->invalidateWrites($elseif->cond, $localVars);
                     $elseifGuarded = $effectiveGuard || $priorFalseImpliesEnabled || self::impliesEnabledWhenTrue($elseif->cond, $localVars);
-                    $lines = array_merge($lines, $this->findUnguardedCallLines($elseif->stmts, $elseifGuarded, $packagePhpFiles, $localVars, $matchesTarget));
                     $priorFalseImpliesEnabled = $priorFalseImpliesEnabled || self::impliesEnabledWhenFalse($elseif->cond, $localVars);
+                    $elseifVars = $localVars;
+                    $lines = array_merge($lines, $this->findUnguardedCallLines($elseif->stmts, $elseifGuarded, $packagePhpFiles, $elseifVars, $matchesTarget));
+
+                    if (! $this->alwaysTerminates($elseif->stmts)) {
+                        $continuing[] = $elseifVars;
+                    }
                 }
 
-                if ($stmt->else !== null) {
-                    $lines = array_merge($lines, $this->findUnguardedCallLines($stmt->else->stmts, $effectiveGuard || $priorFalseImpliesEnabled, $packagePhpFiles, $localVars, $matchesTarget));
+                $elseStmts = $stmt->else->stmts ?? [];
+                $elseVars = $localVars;
+                $lines = array_merge($lines, $this->findUnguardedCallLines($elseStmts, $effectiveGuard || $priorFalseImpliesEnabled, $packagePhpFiles, $elseVars, $matchesTarget));
+
+                if (! $this->alwaysTerminates($elseStmts)) {
+                    $continuing[] = $elseVars;
                 }
+                $localVars = $this->mergeGuards($continuing);
 
                 continue;
             }
 
             if ($stmt instanceof TryCatch) {
-                $lines = array_merge($lines, $this->findUnguardedCallLines($stmt->stmts, $effectiveGuard, $packagePhpFiles, $localVars, $matchesTarget));
+                $tryVars = $localVars;
+                $this->invalidateWrites($stmt, $localVars);
+                $lines = array_merge($lines, $this->findUnguardedCallLines($stmt->stmts, $effectiveGuard, $packagePhpFiles, $tryVars, $matchesTarget));
                 foreach ($stmt->catches as $catch) {
-                    $lines = array_merge($lines, $this->findUnguardedCallLines($catch->stmts, $effectiveGuard, $packagePhpFiles, $localVars, $matchesTarget));
+                    $catchVars = $localVars;
+                    $lines = array_merge($lines, $this->findUnguardedCallLines($catch->stmts, $effectiveGuard, $packagePhpFiles, $catchVars, $matchesTarget));
                 }
 
                 if ($stmt->finally !== null) {
@@ -243,26 +269,39 @@ final readonly class MigrationLoadingGate implements QualityGate
             }
 
             if ($stmt instanceof Foreach_ || $stmt instanceof For_ || $stmt instanceof While_ || $stmt instanceof Do_) {
-                $lines = array_merge($lines, $this->findUnguardedCallLines($stmt->stmts, $effectiveGuard, $packagePhpFiles, $localVars, $matchesTarget));
+                $this->invalidateWrites($stmt, $localVars);
+                $loopVars = $localVars;
+                $lines = array_merge($lines, $this->findUnguardedCallLines($stmt->stmts, $effectiveGuard, $packagePhpFiles, $loopVars, $matchesTarget));
 
                 continue;
             }
 
             if ($stmt instanceof Switch_) {
+                $this->invalidateWrites($stmt, $localVars);
                 foreach ($stmt->cases as $case) {
-                    $lines = array_merge($lines, $this->findUnguardedCallLines($case->stmts, $effectiveGuard, $packagePhpFiles, $localVars, $matchesTarget));
+                    $caseVars = $localVars;
+                    $lines = array_merge($lines, $this->findUnguardedCallLines($case->stmts, $effectiveGuard, $packagePhpFiles, $caseVars, $matchesTarget));
                 }
 
                 continue;
             }
 
             if ($stmt instanceof Expression && $stmt->expr instanceof Assign && $stmt->expr->var instanceof Variable && is_string($stmt->expr->var->name)) {
+                $this->invalidateWrites($stmt->expr->expr, $localVars);
+
+                if (! $effectiveGuard) {
+                    $lines = array_merge($lines, $this->scanSubtreeForUnguardedCalls($stmt, $packagePhpFiles, $localVars, $matchesTarget));
+                }
                 $varName = $stmt->expr->var->name;
                 $localVars[$varName] = [
                     'when_true' => self::impliesEnabledWhenTrue($stmt->expr->expr, $localVars),
                     'when_false' => self::impliesEnabledWhenFalse($stmt->expr->expr, $localVars),
                 ];
+
+                continue;
             }
+
+            $this->invalidateWrites($stmt, $localVars);
 
             if ($effectiveGuard) {
                 continue;
@@ -272,6 +311,60 @@ final readonly class MigrationLoadingGate implements QualityGate
         }
 
         return $lines;
+    }
+
+    /**
+     * @param  list<array<string, array{when_true: bool, when_false: bool}>>  $branches
+     * @return array<string, array{when_true: bool, when_false: bool}>
+     */
+    private function mergeGuards(array $branches): array
+    {
+        $merged = array_shift($branches) ?? [];
+        foreach ($branches as $branch) {
+            foreach ($merged as $name => $guard) {
+                $whenTrue = $guard['when_true'] && ($branch[$name]['when_true'] ?? false);
+                $whenFalse = $guard['when_false'] && ($branch[$name]['when_false'] ?? false);
+
+                if ($whenTrue || $whenFalse) {
+                    $merged[$name] = ['when_true' => $whenTrue, 'when_false' => $whenFalse];
+                } else {
+                    unset($merged[$name]);
+                }
+            }
+        }
+
+        return $merged;
+    }
+
+    /** @param array<string, array{when_true: bool, when_false: bool}> $varGuards */
+    private function invalidateWrites(Node $root, array &$varGuards): void
+    {
+        if ($varGuards === []) {
+            return;
+        }
+        $finder = new NodeFinder;
+        foreach ($finder->find($root, static fn (Node $node): bool => $node instanceof Assign || $node instanceof AssignOp
+            || $node instanceof AssignRef || $node instanceof PreInc || $node instanceof PostInc
+            || $node instanceof PreDec || $node instanceof PostDec || $node instanceof Unset_
+            || $node instanceof Foreach_ || $node instanceof Stmt\Catch_) as $write) {
+            $targets = match (true) {
+                $write instanceof AssignRef => [$write->var, $write->expr],
+                $write instanceof Foreach_ => array_filter([$write->keyVar, $write->valueVar]),
+                $write instanceof Unset_ => $write->vars,
+                $write instanceof Stmt\Catch_ => $write->var === null ? [] : [$write->var],
+                $write instanceof Assign, $write instanceof AssignOp, $write instanceof PreInc, $write instanceof PostInc,
+                $write instanceof PreDec, $write instanceof PostDec => [$write->var],
+                default => [],
+            };
+            foreach ($finder->findInstanceOf($targets, Variable::class) as $variable) {
+                if (! is_string($variable->name)) {
+                    $varGuards = [];
+
+                    return;
+                }
+                unset($varGuards[$variable->name]);
+            }
+        }
     }
 
     /**
@@ -468,7 +561,9 @@ final readonly class MigrationLoadingGate implements QualityGate
             return false;
         }
 
-        return $this->findUnguardedCallLines($stmts, false, [], [], $matchesCallback) === [];
+        $varGuards = [];
+
+        return $this->findUnguardedCallLines($stmts, false, [], $varGuards, $matchesCallback) === [];
     }
 
     /**
