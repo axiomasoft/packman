@@ -4,15 +4,27 @@ declare(strict_types=1);
 
 namespace Packman\Modules;
 
+use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Support\ServiceProvider;
 use Override;
 use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
 use Packman\Config\Contracts\ConfigReportSectionInterface;
+use Packman\Context\Contracts\ContextScopeInterface;
 use Packman\Errors\Laravel\ProblemDefinitions;
 use Packman\Foundation\Concerns\RegistersPackageRegistrars;
 use Packman\Foundation\Contracts\PackageRegistrar;
+use Packman\Modules\Contracts\Compiler\FieldCastRegistry;
+use Packman\Modules\Contracts\Definition\ModuleRegistrar;
+use Packman\Modules\Contracts\Entities\EntityRegistry;
+use Packman\Modules\Contracts\Lifecycle\ModuleActivationGate;
+use Packman\Modules\Contracts\Lifecycle\ModuleLifecycle;
+use Packman\Modules\Contracts\Lifecycle\RecordsRegistrar;
+use Packman\Modules\Contracts\Registry\ModuleRegistry;
+use Packman\Modules\Contracts\Registry\RegistryIntrospection;
+use Packman\Modules\Data\Lifecycle\ModuleActivationDecision;
 use Packman\Modules\Internal\Errors\ModulesProblemDefinitions;
+use Packman\Modules\Internal\Gate\AllowAllActivationGate;
 use Packman\Modules\Internal\Support\ModulesConfigSection;
 use Packman\Modules\Internal\Support\ModulesOptions;
 use Packman\Modules\Laravel\LifecycleRegistrar;
@@ -20,6 +32,7 @@ use Packman\Modules\Laravel\ModulesBootRegistrar;
 use Packman\Modules\Laravel\ModulesRegistrar;
 use Packman\Modules\Laravel\RegistryRegistrar;
 use Packman\Modules\Laravel\SettingsRegistrar;
+use WeakMap;
 
 #[Spi(kind: SpiKind::Call, since: '1.0')]
 final class ModulesServiceProvider extends ServiceProvider
@@ -38,6 +51,18 @@ final class ModulesServiceProvider extends ServiceProvider
     #[Override]
     public function register(): void
     {
+        $hadHostGate = $this->app->bound(ModuleActivationGate::class);
+        $prebound = $this->captureHostBindings([
+            FieldCastRegistry::class,
+            EntityRegistry::class,
+            ModuleRegistry::class,
+            RegistryIntrospection::class,
+            RecordsRegistrar::class,
+            ModuleLifecycle::class,
+            ModuleRegistrar::class,
+            ModuleActivationGate::class,
+        ]);
+
         $this->mergeConfigFrom(__DIR__.'/../config/modules.php', 'modules');
         $this->app->tag([ModulesConfigSection::class], ConfigReportSectionInterface::class);
 
@@ -48,6 +73,11 @@ final class ModulesServiceProvider extends ServiceProvider
         );
 
         $this->registerPackageRegistrars();
+        $this->restoreHostBindings($prebound);
+
+        if (! $hadHostGate && ! isset($prebound[ModuleActivationGate::class])) {
+            $this->registerTaggedActivationGate();
+        }
     }
 
     public function boot(): void
@@ -64,5 +94,84 @@ final class ModulesServiceProvider extends ServiceProvider
         $this->optimizes(optimize: $options->compileCommand, key: $options->configRoot);
 
         $this->bootPackageRegistrars();
+    }
+
+    private function registerTaggedActivationGate(): void
+    {
+        $this->app->singleton(ModuleActivationGate::class, static function (Application $app): ModuleActivationGate {
+            $gates = [];
+
+            foreach ($app->tagged(ModuleActivationGate::class) as $gate) {
+                if ($gate instanceof ModuleActivationGate) {
+                    $gates[] = $gate;
+                }
+            }
+
+            if ($gates === []) {
+                return new AllowAllActivationGate;
+            }
+
+            return new readonly class($gates) implements ModuleActivationGate
+            {
+                /** @param list<ModuleActivationGate> $gates */
+                public function __construct(private array $gates) {}
+
+                public function check(ContextScopeInterface $ctx, string $module, string $edition): ModuleActivationDecision
+                {
+                    foreach ($this->gates as $gate) {
+                        $decision = $gate->check($ctx, $module, $edition);
+
+                        if (! $decision->allowed) {
+                            return $decision;
+                        }
+                    }
+
+                    return ModuleActivationDecision::allow();
+                }
+            };
+        });
+    }
+
+    /**
+     * @param  list<class-string>  $contracts
+     * @return array<class-string, array{instance: ?object, binding: ?array{concrete: \Closure, shared: bool}}>
+     */
+    private function captureHostBindings(array $contracts): array
+    {
+        /** @var WeakMap<object, true>|null $seenApps */
+        static $seenApps = null;
+        $seenApps ??= new WeakMap;
+
+        if (isset($seenApps[$this->app])) {
+            return [];
+        }
+
+        $seenApps[$this->app] = true;
+        $captured = [];
+        $bindings = $this->app->getBindings();
+
+        foreach ($contracts as $contract) {
+            if ($this->app->resolved($contract)) {
+                $captured[$contract] = ['instance' => $this->app->make($contract), 'binding' => null];
+            } elseif (isset($bindings[$contract])) {
+                $captured[$contract] = ['instance' => null, 'binding' => $bindings[$contract]];
+            }
+        }
+
+        return $captured;
+    }
+
+    /**
+     * @param  array<class-string, array{instance: ?object, binding: ?array{concrete: \Closure, shared: bool}}>  $captured
+     */
+    private function restoreHostBindings(array $captured): void
+    {
+        foreach ($captured as $contract => $entry) {
+            if ($entry['instance'] !== null) {
+                $this->app->instance($contract, $entry['instance']);
+            } elseif ($entry['binding'] !== null) {
+                $this->app->bind($contract, $entry['binding']['concrete'], $entry['binding']['shared']);
+            }
+        }
     }
 }

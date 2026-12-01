@@ -12,8 +12,10 @@ use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
 use Packman\Config\Internal\Commands\ValidateConfigCommand;
 use Packman\Config\Laravel\ConfigRegistrar;
+use Packman\Doctor\Contracts\DoctorRegistryContract;
 use Packman\Doctor\Laravel\Console\DoctorCommand;
 use Packman\Doctor\Laravel\DoctorRegistrar;
+use Packman\Errors\Contracts\ProblemRegistry;
 use Packman\Errors\Internal\PackageProblemDefinitions;
 use Packman\Errors\Laravel\ErrorsRegistrar;
 use Packman\Errors\Laravel\ProblemDefinitions;
@@ -23,6 +25,7 @@ use Packman\Foundation\Concerns\RegistersPackageRegistrars;
 use Packman\Foundation\Contracts\PackageRegistrar;
 use Packman\Foundation\Internal\SystemClock;
 use Psr\Clock\ClockInterface;
+use WeakMap;
 
 #[Spi(kind: SpiKind::Call, since: '1.0')]
 final class PackmanServiceProvider extends ServiceProvider
@@ -39,6 +42,11 @@ final class PackmanServiceProvider extends ServiceProvider
     #[Override]
     public function register(): void
     {
+        $prebound = $this->captureHostBindings([
+            ProblemRegistry::class,
+            DoctorRegistryContract::class,
+        ]);
+
         $this->app->singletonIf(ClockInterface::class, SystemClock::class);
         $this->app->singletonIf(FeatureFlagsInterface::class, NullFeatureFlags::class);
 
@@ -50,6 +58,7 @@ final class PackmanServiceProvider extends ServiceProvider
 
         $this->mergeConfigFrom(__DIR__.'/../config/packman.php', 'packman');
         $this->registerPackageRegistrars();
+        $this->restoreHostBindings($prebound);
     }
 
     public function boot(): void
@@ -64,6 +73,49 @@ final class PackmanServiceProvider extends ServiceProvider
             $this->publishes([
                 __DIR__.'/../config/packman.php' => config_path('packman.php'),
             ], 'packman-config');
+        }
+    }
+
+    /**
+     * @param  list<class-string>  $contracts
+     * @return array<class-string, array{instance: ?object, binding: ?array{concrete: \Closure, shared: bool}}>
+     */
+    private function captureHostBindings(array $contracts): array
+    {
+        /** @var WeakMap<object, true>|null $seenApps */
+        static $seenApps = null;
+        $seenApps ??= new WeakMap;
+
+        if (isset($seenApps[$this->app])) {
+            return [];
+        }
+
+        $seenApps[$this->app] = true;
+        $captured = [];
+        $bindings = $this->app->getBindings();
+
+        foreach ($contracts as $contract) {
+            if ($this->app->resolved($contract)) {
+                $captured[$contract] = ['instance' => $this->app->make($contract), 'binding' => null];
+            } elseif (isset($bindings[$contract])) {
+                $captured[$contract] = ['instance' => null, 'binding' => $bindings[$contract]];
+            }
+        }
+
+        return $captured;
+    }
+
+    /**
+     * @param  array<class-string, array{instance: ?object, binding: ?array{concrete: \Closure, shared: bool}}>  $captured
+     */
+    private function restoreHostBindings(array $captured): void
+    {
+        foreach ($captured as $contract => $entry) {
+            if ($entry['instance'] !== null) {
+                $this->app->instance($contract, $entry['instance']);
+            } elseif ($entry['binding'] !== null) {
+                $this->app->bind($contract, $entry['binding']['concrete'], $entry['binding']['shared']);
+            }
         }
     }
 }

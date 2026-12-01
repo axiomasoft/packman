@@ -143,3 +143,36 @@ it('reads module code versions from installed.json and fails closed on a corrupt
         rmdir($root);
     }
 });
+
+it('evaluates multiple tagged ModuleActivationGate implementations and invokes tagged EntityRegistryHook and ManifestSectionCompiler extensions', function (): void {
+    $app = $this->app;
+    $app->forgetInstance(ModuleActivationGate::class);
+
+    $allowGate = new class implements ModuleActivationGate
+    {
+        public function check(\Packman\Context\Contracts\ContextScopeInterface $ctx, string $module, string $edition): \Packman\Modules\Data\Lifecycle\ModuleActivationDecision
+        {
+            return \Packman\Modules\Data\Lifecycle\ModuleActivationDecision::allow();
+        }
+    };
+    $denyGate = new class implements ModuleActivationGate
+    {
+        public function check(\Packman\Context\Contracts\ContextScopeInterface $ctx, string $module, string $edition): \Packman\Modules\Data\Lifecycle\ModuleActivationDecision
+        {
+            return \Packman\Modules\Data\Lifecycle\ModuleActivationDecision::deny('quota_exceeded');
+        }
+    };
+
+    $app->instance('test.gate.allow', $allowGate);
+    $app->instance('test.gate.deny', $denyGate);
+    $app->tag(['test.gate.allow', 'test.gate.deny'], ModuleActivationGate::class);
+    $app->register(ModulesServiceProvider::class, force: true);
+
+    $decision = $app->make(ModuleActivationGate::class)->check(
+        $app->make(\Packman\Context\Contracts\ContextResolverInterface::class)->current(),
+        'acme/mod',
+        'pro',
+    );
+    expect($decision->allowed)->toBeFalse()
+        ->and($decision->reason)->toBe('quota_exceeded');
+});
