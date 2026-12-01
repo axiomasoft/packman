@@ -16,7 +16,7 @@
         "security": "https://github.com/axiomasoft/packman/blob/main/SECURITY.md"
     },
     "require": {
-        "php": "^8.4",
+        "php": ">=8.4 <8.7",
         "axiomasoft/packman": "^0.1.1",
         "illuminate/console": "^12.0|^13.0",
         "illuminate/container": "^12.0|^13.0",

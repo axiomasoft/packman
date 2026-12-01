@@ -35,7 +35,7 @@
         }
     ],
     "require": {
-        "php": "^8.4",
+        "php": ">=8.4 <8.7",
         "axiomasoft/packman": "^0.1",
         "axiomasoft/packman-filament": "^0.1",
         "axiomasoft/packman-modules": "^0.1",
