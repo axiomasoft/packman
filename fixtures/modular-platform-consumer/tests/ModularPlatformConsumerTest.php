@@ -41,6 +41,7 @@ use Packman\Filament\Exceptions\Binding\InvalidBindingStateException;
 use Packman\Filament\PackmanFilamentPlugin;
 use Packman\Filament\PackmanFilamentServiceProvider;
 use Packman\Modules\Contracts\Definition\ModuleDefinition;
+use Packman\Modules\Contracts\Lifecycle\ModuleActivationGate;
 use Packman\Modules\Contracts\Lifecycle\ModuleLifecycle;
 use Packman\Modules\Contracts\Lifecycle\RecordsRegistrar;
 use Packman\Modules\Contracts\Registry\ModuleRegistry;
@@ -51,6 +52,7 @@ use Packman\Modules\Enums\Lifecycle\DisableReason;
 use Packman\Modules\Enums\Lifecycle\ModuleState;
 use Packman\Modules\Internal\Compiler\RegistryCompiler;
 use Packman\Modules\Internal\Discovery\ModuleDiscovery;
+use Packman\Modules\Internal\Gate\AllowAllActivationGate;
 use Packman\Modules\Internal\Registry\CompiledModuleRegistry;
 use Packman\Modules\Internal\Support\ModulesOptions;
 use Packman\Modules\ModulesServiceProvider;
@@ -335,6 +337,7 @@ final class ModularPlatformConsumerTest extends PackageTestCase
         $app->forgetInstance(RecordsRegistrar::class);
         $app->forgetInstance(ModuleRegistry::class);
         $app->forgetInstance(ModuleLifecycle::class);
+        $app->singleton(ModuleActivationGate::class, AllowAllActivationGate::class);
 
         $manifests = $app->make(ModuleDiscovery::class)->discover();
         $compiled = $app->make(RegistryCompiler::class)->compile($manifests);

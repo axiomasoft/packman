@@ -45,6 +45,7 @@ beforeEach(function (): void {
     config(['database.default' => 'pgsql', 'modules.connection' => 'pgsql']);
     DB::statement('DROP SCHEMA IF EXISTS public CASCADE');
     DB::statement('CREATE SCHEMA public');
+    $this->app->singleton(ModuleActivationGate::class, \Packman\Modules\Internal\Gate\AllowAllActivationGate::class);
     $this->app->register(ModulesServiceProvider::class);
     $this->migrateSchemaSets(['axiomasoft/packman-modules:tenant'], 'pgsql');
     StubDatabaseFeatureFlags::ensureTable('pgsql');

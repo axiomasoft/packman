@@ -139,6 +139,7 @@ beforeEach(function (): void {
 
     config(['modules.connection' => LIFECYCLE_TEST_CONNECTION]);
     app()->forgetInstance(ModulesOptions::class);
+    $this->app->singleton(\Packman\Modules\Contracts\Lifecycle\ModuleActivationGate::class, \Packman\Modules\Internal\Gate\AllowAllActivationGate::class);
     $this->app->register(ModulesServiceProvider::class);
 
     $this->app->instance(ModuleDiscovery::class, new ModuleDiscovery(fallbackModules: [

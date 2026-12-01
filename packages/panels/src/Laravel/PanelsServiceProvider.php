@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Packman\Panels\Laravel;
 
+use Closure;
+use Illuminate\Container\Container as LaravelContainer;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Support\ServiceProvider;
 use Override;
@@ -77,103 +79,114 @@ final class PanelsServiceProvider extends ServiceProvider
 
     private function registerDefaultAdmissionGate(): void
     {
-        $this->app->singletonIf(PanelAdmissionGate::class, static function (Application $app): PanelAdmissionGate {
-            $gates = [];
+        $this->app->singletonIf(PanelAdmissionGate::class, static fn (Application $app): PanelAdmissionGate => new readonly class($app) implements PanelAdmissionGate
+        {
+            public function __construct(private Application $app) {}
 
-            foreach ($app->tagged(PanelAdmissionGate::class) as $gate) {
-                if ($gate instanceof PanelAdmissionGate) {
-                    $gates[] = $gate;
+            /** @return list<PanelAdmissionGate> */
+            private function gates(): array
+            {
+                $gates = [];
+
+                foreach ($this->app->tagged(PanelAdmissionGate::class) as $gate) {
+                    if ($gate instanceof PanelAdmissionGate) {
+                        $gates[] = $gate;
+                    }
                 }
+
+                return $gates;
             }
 
-            return new readonly class($gates) implements PanelAdmissionGate
-            {
-                /** @param list<PanelAdmissionGate> $gates */
-                public function __construct(private array $gates) {}
+            public function isMember(
+                Panel $panel,
+                object $subject,
+                ContextScopeInterface $tenant,
+                ?string $scopeType = null,
+                ?string $scopeId = null,
+            ): bool {
+                $gates = $this->gates();
 
-                public function isMember(
-                    Panel $panel,
-                    object $subject,
-                    ContextScopeInterface $tenant,
-                    ?string $scopeType = null,
-                    ?string $scopeId = null,
-                ): bool {
-                    if ($this->gates === []) {
+                if ($gates === []) {
+                    return false;
+                }
+
+                foreach ($gates as $gate) {
+                    if (! $gate->isMember($panel, $subject, $tenant, $scopeType, $scopeId)) {
                         return false;
                     }
-
-                    foreach ($this->gates as $gate) {
-                        if (! $gate->isMember($panel, $subject, $tenant, $scopeType, $scopeId)) {
-                            return false;
-                        }
-                    }
-
-                    return true;
                 }
 
-                public function hasRole(
-                    Panel $panel,
-                    object $subject,
-                    ContextScopeInterface $tenant,
-                    ?string $scopeType = null,
-                    ?string $scopeId = null,
-                ): bool {
-                    if ($this->gates === []) {
+                return true;
+            }
+
+            public function hasRole(
+                Panel $panel,
+                object $subject,
+                ContextScopeInterface $tenant,
+                ?string $scopeType = null,
+                ?string $scopeId = null,
+            ): bool {
+                $gates = $this->gates();
+
+                if ($gates === []) {
+                    return false;
+                }
+
+                foreach ($gates as $gate) {
+                    if (! $gate->hasRole($panel, $subject, $tenant, $scopeType, $scopeId)) {
                         return false;
                     }
-
-                    foreach ($this->gates as $gate) {
-                        if (! $gate->hasRole($panel, $subject, $tenant, $scopeType, $scopeId)) {
-                            return false;
-                        }
-                    }
-
-                    return true;
                 }
 
-                public function childScopesWithRole(
-                    Panel $panel,
-                    object $subject,
-                    ContextScopeInterface $tenant,
-                    string $scopeType,
-                ): array {
-                    if ($this->gates === []) {
-                        return [];
-                    }
+                return true;
+            }
 
-                    $intersection = null;
+            public function childScopesWithRole(
+                Panel $panel,
+                object $subject,
+                ContextScopeInterface $tenant,
+                string $scopeType,
+            ): array {
+                $gates = $this->gates();
 
-                    foreach ($this->gates as $gate) {
-                        $scopes = $gate->childScopesWithRole($panel, $subject, $tenant, $scopeType);
-                        $intersection = $intersection === null
-                            ? $scopes
-                            : array_values(array_intersect($intersection, $scopes));
-                    }
-
-                    return $intersection ?? [];
+                if ($gates === []) {
+                    return [];
                 }
 
-                public function allowsEntry(
-                    Panel $panel,
-                    object $subject,
-                    ContextScopeInterface $tenant,
-                    string|UnitEnum $permission,
-                    ?string $scopeType = null,
-                    ?string $scopeId = null,
-                ): bool {
-                    if ($this->gates === []) {
+                $intersection = null;
+
+                foreach ($gates as $gate) {
+                    $scopes = $gate->childScopesWithRole($panel, $subject, $tenant, $scopeType);
+                    $intersection = $intersection === null
+                        ? $scopes
+                        : array_values(array_intersect($intersection, $scopes));
+                }
+
+                return $intersection ?? [];
+            }
+
+            public function allowsEntry(
+                Panel $panel,
+                object $subject,
+                ContextScopeInterface $tenant,
+                string|UnitEnum $permission,
+                ?string $scopeType = null,
+                ?string $scopeId = null,
+            ): bool {
+                $gates = $this->gates();
+
+                if ($gates === []) {
+                    return false;
+                }
+
+                foreach ($gates as $gate) {
+                    if (! $gate->allowsEntry($panel, $subject, $tenant, $permission, $scopeType, $scopeId)) {
                         return false;
                     }
-
-                    foreach ($this->gates as $gate) {
-                        if (! $gate->allowsEntry($panel, $subject, $tenant, $permission, $scopeType, $scopeId)) {
-                            return false;
-                        }
-                    }
-
-                    return true;
                 }
-            };
+
+                return true;
+            }
         });
     }
 
@@ -216,30 +229,27 @@ final class PanelsServiceProvider extends ServiceProvider
             return;
         }
 
-        $existing = [];
+        $readTags = Closure::bind(
+            fn (string $tag): array => $this->tags[$tag] ?? [],
+            $this->app,
+            LaravelContainer::class,
+        );
 
-        foreach ($this->app->tagged($providerTag) as $provider) {
-            if (is_object($provider)) {
-                $existing[spl_object_id($provider)] = true;
-            }
-        }
+        $existing = array_fill_keys($readTags($providerTag), true);
 
-        $index = 0;
-
-        foreach ($this->app->tagged(PanelProvider::class) as $provider) {
-            if (! $provider instanceof PanelProvider || isset($existing[spl_object_id($provider)])) {
+        foreach ($readTags(PanelProvider::class) as $abstract) {
+            if (! is_string($abstract) || isset($existing[$abstract])) {
                 continue;
             }
 
-            $abstract = 'packman.panels.bridged_provider.'.(++$index).'.'.spl_object_id($provider);
-            $this->app->instance($abstract, $provider);
             $this->app->tag([$abstract], $providerTag);
+            $existing[$abstract] = true;
         }
     }
 
     /**
      * @param  list<class-string>  $contracts
-     * @return array<class-string, array{instance: ?object, binding: ?array{concrete: \Closure, shared: bool}}>
+     * @return array<class-string, array<string, mixed>>
      */
     private function captureHostBindings(array $contracts): array
     {
@@ -254,12 +264,43 @@ final class PanelsServiceProvider extends ServiceProvider
         $seenApps[$this->app] = true;
         $captured = [];
         $bindings = $this->app->getBindings();
+        $hasInstance = Closure::bind(
+            fn (string $abstract): bool => array_key_exists($abstract, $this->instances),
+            $this->app,
+            LaravelContainer::class,
+        );
+        $readInstance = Closure::bind(
+            fn (string $abstract): mixed => $this->instances[$abstract] ?? null,
+            $this->app,
+            LaravelContainer::class,
+        );
+        $isScoped = Closure::bind(
+            fn (string $abstract): bool => in_array($abstract, $this->scopedInstances, true),
+            $this->app,
+            LaravelContainer::class,
+        );
 
         foreach ($contracts as $contract) {
-            if ($this->app->resolved($contract)) {
-                $captured[$contract] = ['instance' => $this->app->make($contract), 'binding' => null];
-            } elseif (isset($bindings[$contract])) {
-                $captured[$contract] = ['instance' => null, 'binding' => $bindings[$contract]];
+            if (isset($bindings[$contract])) {
+                $cached = $bindings[$contract]['shared'] && $hasInstance($contract);
+                $captured[$contract] = [
+                    'kind' => 'binding',
+                    'concrete' => $bindings[$contract]['concrete'],
+                    'shared' => $bindings[$contract]['shared'],
+                    'scoped' => $isScoped($contract),
+                    'hasCachedInstance' => $cached,
+                    'cachedInstance' => $cached ? $readInstance($contract) : null,
+                ];
+            } elseif ($hasInstance($contract)) {
+                $captured[$contract] = [
+                    'kind' => 'instance',
+                    'instance' => $readInstance($contract),
+                ];
+            } elseif ($this->app->isAlias($contract)) {
+                $captured[$contract] = [
+                    'kind' => 'alias',
+                    'aliasTarget' => $this->app->getAlias($contract),
+                ];
             }
         }
 
@@ -267,15 +308,35 @@ final class PanelsServiceProvider extends ServiceProvider
     }
 
     /**
-     * @param  array<class-string, array{instance: ?object, binding: ?array{concrete: \Closure, shared: bool}}>  $captured
+     * @param  array<class-string, array<string, mixed>>  $captured
      */
     private function restoreHostBindings(array $captured): void
     {
+        $writeCachedInstance = Closure::bind(
+            function (string $abstract, mixed $value): void {
+                $this->instances[$abstract] = $value;
+            },
+            $this->app,
+            LaravelContainer::class,
+        );
+
         foreach ($captured as $contract => $entry) {
-            if ($entry['instance'] !== null) {
-                $this->app->instance($contract, $entry['instance']);
-            } elseif ($entry['binding'] !== null) {
-                $this->app->bind($contract, $entry['binding']['concrete'], $entry['binding']['shared']);
+            $kind = $entry['kind'] ?? null;
+
+            if ($kind === 'binding' && ($entry['concrete'] ?? null) instanceof Closure) {
+                if (($entry['scoped'] ?? false) === true) {
+                    $this->app->scoped($contract, $entry['concrete']);
+                } else {
+                    $this->app->bind($contract, $entry['concrete'], ($entry['shared'] ?? false) === true);
+                }
+
+                if (($entry['hasCachedInstance'] ?? false) === true) {
+                    $writeCachedInstance($contract, $entry['cachedInstance'] ?? null);
+                }
+            } elseif ($kind === 'instance') {
+                $this->app->instance($contract, $entry['instance'] ?? null);
+            } elseif ($kind === 'alias' && is_string($entry['aliasTarget'] ?? null)) {
+                $this->app->alias($entry['aliasTarget'], $contract);
             }
         }
     }

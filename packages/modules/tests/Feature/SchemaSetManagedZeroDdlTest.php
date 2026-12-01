@@ -46,6 +46,7 @@ beforeEach(function (): void {
         'modules.ddl_mode' => 'schema_set_managed',
     ]);
     app()->forgetInstance(ModulesOptions::class);
+    $this->app->singleton(\Packman\Modules\Contracts\Lifecycle\ModuleActivationGate::class, \Packman\Modules\Internal\Gate\AllowAllActivationGate::class);
     $this->app->register(ModulesServiceProvider::class);
 
     $this->purgeRecorder = new class implements PurgeHook
