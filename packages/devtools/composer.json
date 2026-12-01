@@ -19,7 +19,7 @@
         "bin/packman"
     ],
     "require": {
-        "php": "^8.4",
+        "php": ">=8.4 <8.7",
         "axiomasoft/packman": "^0.1",
         "illuminate/support": "^12.0|^13.0",
         "nette/neon": "^3.4",
