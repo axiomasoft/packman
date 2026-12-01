@@ -106,14 +106,20 @@ final class PackmanServiceProvider extends ServiceProvider
             LaravelContainer::class,
         );
         $isScoped = Closure::bind(
-            fn (string $abstract): bool => in_array($abstract, $this->scopedInstances, true),
+            fn (string $abstract): bool => ($this->bindings[$abstract]['shared'] ?? false) === true
+                && in_array($abstract, $this->scopedInstances, true),
             $this->app,
             LaravelContainer::class,
         );
 
         foreach ($contracts as $contract) {
-            if (isset($bindings[$contract])) {
-                $cached = $bindings[$contract]['shared'] && $hasInstance($contract);
+            if ($this->app->isAlias($contract)) {
+                $captured[$contract] = [
+                    'kind' => 'alias',
+                    'aliasTarget' => $this->app->getAlias($contract),
+                ];
+            } elseif (isset($bindings[$contract])) {
+                $cached = $hasInstance($contract);
                 $captured[$contract] = [
                     'kind' => 'binding',
                     'concrete' => $bindings[$contract]['concrete'],
@@ -126,11 +132,6 @@ final class PackmanServiceProvider extends ServiceProvider
                 $captured[$contract] = [
                     'kind' => 'instance',
                     'instance' => $readInstance($contract),
-                ];
-            } elseif ($this->app->isAlias($contract)) {
-                $captured[$contract] = [
-                    'kind' => 'alias',
-                    'aliasTarget' => $this->app->getAlias($contract),
                 ];
             }
         }
@@ -150,6 +151,27 @@ final class PackmanServiceProvider extends ServiceProvider
             $this->app,
             LaravelContainer::class,
         );
+        $removeFromScopedInstances = Closure::bind(
+            function (string $abstract): void {
+                $this->scopedInstances = array_values(array_filter(
+                    $this->scopedInstances,
+                    static fn (mixed $item): bool => $item !== $abstract,
+                ));
+            },
+            $this->app,
+            LaravelContainer::class,
+        );
+        $clearVendorBindingState = Closure::bind(
+            function (string $abstract): void {
+                unset($this->bindings[$abstract], $this->instances[$abstract]);
+                $this->scopedInstances = array_values(array_filter(
+                    $this->scopedInstances,
+                    static fn (mixed $item): bool => $item !== $abstract,
+                ));
+            },
+            $this->app,
+            LaravelContainer::class,
+        );
 
         foreach ($captured as $contract => $entry) {
             $kind = $entry['kind'] ?? null;
@@ -159,14 +181,17 @@ final class PackmanServiceProvider extends ServiceProvider
                     $this->app->scoped($contract, $entry['concrete']);
                 } else {
                     $this->app->bind($contract, $entry['concrete'], ($entry['shared'] ?? false) === true);
+                    $removeFromScopedInstances($contract);
                 }
 
                 if (($entry['hasCachedInstance'] ?? false) === true) {
                     $writeCachedInstance($contract, $entry['cachedInstance'] ?? null);
                 }
             } elseif ($kind === 'instance') {
+                $clearVendorBindingState($contract);
                 $this->app->instance($contract, $entry['instance'] ?? null);
             } elseif ($kind === 'alias' && is_string($entry['aliasTarget'] ?? null)) {
+                $clearVendorBindingState($contract);
                 $this->app->alias($entry['aliasTarget'], $contract);
             }
         }

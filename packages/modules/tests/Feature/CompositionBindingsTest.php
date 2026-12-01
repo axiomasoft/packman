@@ -200,6 +200,7 @@ it('fails closed when no valid ModuleActivationGate is tagged, composes tagged g
     $app->tag(['test.entity.hook'], \Packman\Modules\Contracts\Entities\EntityRegistryHook::class);
 
     $freshBootApp = new Application($app->basePath());
+    $freshBootApp->instance('env', 'testing');
     $freshBootApp->instance('config', clone $app->make('config'));
     $freshBootApp->register(\Illuminate\Events\EventServiceProvider::class);
     $freshBootApp->register(\Illuminate\Cache\CacheServiceProvider::class);
