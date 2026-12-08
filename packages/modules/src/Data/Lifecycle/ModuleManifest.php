@@ -85,6 +85,9 @@ final class ModuleManifest
     /** @var class-string|null */
     public ?string $onPurgeHook = null;
 
+    /** @var class-string|null */
+    public ?string $onUpgradeHook = null;
+
     private function __construct(string $composerName)
     {
         if (preg_match(self::COMPOSER_NAME_PATTERN, $composerName) !== 1) {
@@ -231,6 +234,14 @@ final class ModuleManifest
     public function onPurge(string $hookClass): self
     {
         $this->onPurgeHook = $hookClass;
+
+        return $this;
+    }
+
+    /** @param  class-string  $hookClass */
+    public function onUpgrade(string $hookClass): self
+    {
+        $this->onUpgradeHook = $hookClass;
 
         return $this;
     }

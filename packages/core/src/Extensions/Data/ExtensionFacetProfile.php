@@ -35,6 +35,7 @@ final readonly class ExtensionFacetProfile
      * @param  list<class-string>  $problemProviders
      * @param  list<class-string>  $panelProviders
      * @param  list<FeatureFlagDefinition>  $featureFlags
+     * @param  class-string|null  $onUpgradeHook
      */
     public function __construct(
         public bool $hasConfiguration = false,
@@ -67,5 +68,6 @@ final readonly class ExtensionFacetProfile
         public array $problemProviders = [],
         public array $panelProviders = [],
         public array $featureFlags = [],
+        public ?string $onUpgradeHook = null,
     ) {}
 }

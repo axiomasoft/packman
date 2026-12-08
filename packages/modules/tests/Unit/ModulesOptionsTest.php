@@ -20,7 +20,8 @@ it('allows a null module connection and exposes universal defaults', function ()
         ->and($options->recordsTable)->toBe('mod_records')
         ->and($options->lifecycleLogTable)->toBe('mod_lifecycle_log')
         ->and($options->registrySchema)->toBe('packman-registry/1')
-        ->and($options->compileCommand)->toBe('modules:compile');
+        ->and($options->compileCommand)->toBe('modules:compile')
+        ->and($options->ddlMode)->toBe('runtime_ddl');
 });
 
 it('rejects a zero or negative cache ttl', function (int $ttl): void {
@@ -54,4 +55,16 @@ it('accepts custom package types, extra keys, and storage options', function ():
         ->and($options->modulesTable)->toBe('host_modules')
         ->and($options->recordsTable)->toBe('host_records')
         ->and($options->lifecycleLogTable)->toBe('host_lifecycle_log');
+});
+
+it('accepts schema_set_managed ddl_mode and rejects invalid ddl_mode values', function (): void {
+    $managed = ModulesOptions::fromArray(['ddl_mode' => 'schema_set_managed']);
+    expect($managed->ddlMode)->toBe('schema_set_managed');
+
+    try {
+        ModulesOptions::fromArray(['ddl_mode' => 'no_ddl']);
+        $this->fail('Invalid ddl_mode was accepted.');
+    } catch (InvalidConfiguration $exception) {
+        expect($exception->violations)->toContain('ddl_mode: must be "runtime_ddl" or "schema_set_managed"');
+    }
 });

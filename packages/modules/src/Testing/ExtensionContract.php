@@ -207,29 +207,33 @@ final readonly class ExtensionContract
     }
 
     /**
-     * @param  array<string, InstalledPackageVersion>|list<string>  $installedPackages
+     * @param  array<mixed>  $installedPackages
      * @return array{list<string>, array<string, InstalledPackageVersion>}
      */
     private static function installedInput(array $installedPackages): array
     {
         if (array_is_list($installedPackages)) {
+            $names = [];
             foreach ($installedPackages as $name) {
                 if (! is_string($name) || $name === '') {
                     throw new InvalidArgumentException('Installed package names must be non-empty strings.');
                 }
+                $names[] = $name;
             }
 
-            return [$installedPackages, []];
+            return [$names, []];
         }
 
+        $versions = [];
         foreach ($installedPackages as $name => $version) {
-            if (! $version instanceof InstalledPackageVersion || $name !== $version->name) {
+            if (! is_string($name) || ! $version instanceof InstalledPackageVersion || $name !== $version->name) {
                 throw new InvalidArgumentException('Installed package metadata must be keyed by its Composer name.');
             }
+            $versions[$name] = $version;
         }
 
-        ksort($installedPackages);
+        ksort($versions);
 
-        return [array_keys($installedPackages), $installedPackages];
+        return [array_keys($versions), $versions];
     }
 }

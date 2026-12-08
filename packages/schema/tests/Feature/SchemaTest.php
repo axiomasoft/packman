@@ -18,7 +18,7 @@ function constraintsOf(string $table): array
 {
     return array_map(
         static fn (object $row): string => (string) $row->conname,
-        DB::connection('pgsql')->select('select conname from pg_constraint where conrelid = ?::regclass order by conname', [$table]),
+        DB::connection('pgsql')->select("select conname from pg_constraint where conrelid = ?::regclass and contype <> 'n' order by conname", [$table]),
     );
 }
 

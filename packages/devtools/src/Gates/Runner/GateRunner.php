@@ -13,6 +13,7 @@ use Packman\DevTools\Gates\Architecture\ModuleLayoutGate;
 use Packman\DevTools\Gates\Architecture\OwnershipGate;
 use Packman\DevTools\Gates\Architecture\PackageGraphGate;
 use Packman\DevTools\Gates\Boundaries\ConfigCompositionGate;
+use Packman\DevTools\Gates\Boundaries\MigrationLoadingGate;
 use Packman\DevTools\Gates\Boundaries\ProviderSizeGate;
 use Packman\DevTools\Gates\Boundaries\RuntimeGlobalsGate;
 use Packman\DevTools\Gates\Boundaries\TableOwnershipGate;
@@ -24,10 +25,11 @@ use Packman\DevTools\Gates\Contracts\SchemaGate;
 use Packman\DevTools\Gates\Quality\NamingGate;
 use Packman\DevTools\Gates\Quality\PackageDocsGate;
 use Packman\DevTools\Gates\Quality\QualityCeilingGuard;
+use Packman\DevTools\Gates\Quality\ZeroLeakageGate;
 use Packman\DevTools\Internal\ProjectAutoload;
 
 /**
- * Executes the 16 registered Packman quality gates against a monorepo workspace.
+ * Executes the 18 registered Packman quality gates against a monorepo workspace.
  */
 #[Api(since: '1.0')]
 final readonly class GateRunner
@@ -50,6 +52,7 @@ final readonly class GateRunner
             new ProviderSizeGate,
             new TableOwnershipGate,
             new TableWriteOwnershipGate,
+            new MigrationLoadingGate,
             new PhpApiGate,
             new ErrorRegistryGate,
             new ExtensionContractGate,
@@ -57,6 +60,7 @@ final readonly class GateRunner
             new PackageDocsGate,
             new NamingGate,
             new QualityCeilingGuard,
+            new ZeroLeakageGate,
         ]);
     }
 

@@ -51,7 +51,25 @@
                     }
                 },
                 "require_api_manifest": { "type": "boolean" },
-                "error_urn_prefix": { "type": "string" }
+                "error_urn_prefix": { "type": "string" },
+                "zero_leakage": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "forbidden_literals": {
+                            "type": "array",
+                            "items": { "type": "string", "minLength": 1 }
+                        },
+                        "forbidden_patterns": {
+                            "type": "array",
+                            "items": { "type": "string", "minLength": 1 }
+                        },
+                        "extensions": {
+                            "type": "array",
+                            "items": { "type": "string", "minLength": 1 }
+                        }
+                    }
+                }
             }
         }
     }

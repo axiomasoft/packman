@@ -5375,6 +5375,16 @@
                     "return": "?string",
                     "doc": []
                 },
+                "onUpgradeHook": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [],
+                    "return": "?string",
+                    "doc": []
+                },
                 "removalGuard": {
                     "visibility": "public",
                     "static": false,
@@ -5891,6 +5901,35 @@
             "enum_cases": [],
             "spi_kind": "implement"
         },
+        "Packman\\Extensions\\Contracts\\Runtime\\WithUpgradeHook": {
+            "kind": "interface",
+            "layer": "spi",
+            "since": "1.0",
+            "final": false,
+            "readonly": false,
+            "abstract": false,
+            "extends": [],
+            "implements": [],
+            "uses": [],
+            "doc": [],
+            "methods": {
+                "onUpgradeHook": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [],
+                    "return": "?string",
+                    "doc": []
+                }
+            },
+            "properties": {},
+            "constants": [],
+            "enum_backing": null,
+            "enum_cases": [],
+            "spi_kind": "implement"
+        },
         "Packman\\Extensions\\Data\\ExtensionFacetProfile": {
             "kind": "class",
             "layer": "api",
@@ -6178,6 +6217,15 @@
                             "variadic": false,
                             "optional": true,
                             "default": "[]",
+                            "flags": 1
+                        },
+                        {
+                            "name": "onUpgradeHook",
+                            "type": "?string",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "null",
                             "flags": 1
                         }
                     ],

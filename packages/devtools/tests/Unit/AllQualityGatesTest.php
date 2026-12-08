@@ -8,6 +8,7 @@ use Packman\DevTools\Gates\Architecture\ModuleLayoutGate;
 use Packman\DevTools\Gates\Architecture\OwnershipGate;
 use Packman\DevTools\Gates\Architecture\PackageGraphGate;
 use Packman\DevTools\Gates\Boundaries\ConfigCompositionGate;
+use Packman\DevTools\Gates\Boundaries\MigrationLoadingGate;
 use Packman\DevTools\Gates\Boundaries\ProviderSizeGate;
 use Packman\DevTools\Gates\Boundaries\RuntimeGlobalsGate;
 use Packman\DevTools\Gates\Boundaries\TableOwnershipGate;
@@ -19,6 +20,7 @@ use Packman\DevTools\Gates\Contracts\SchemaGate;
 use Packman\DevTools\Gates\Quality\NamingGate;
 use Packman\DevTools\Gates\Quality\PackageDocsGate;
 use Packman\DevTools\Gates\Quality\QualityCeilingGuard;
+use Packman\DevTools\Gates\Quality\ZeroLeakageGate;
 use Packman\DevTools\Gates\Runner\GateRunner;
 use Packman\DevTools\Generators\Contracts\ApiManifestGenerator;
 use Packman\DevTools\Tests\Support\TempWorkspace;
@@ -94,7 +96,7 @@ it('shares the target Composer loader across gates and releases it when a gate f
     }
 });
 
-it('passes all 16 gates on a valid fixture monorepo when contracts match', function (): void {
+it('passes all 18 gates on a valid fixture monorepo when contracts match', function (): void {
     $ws = new TempWorkspace;
 
     try {
@@ -109,7 +111,7 @@ it('passes all 16 gates on a valid fixture monorepo when contracts match', funct
         ], write: true);
 
         $results = GateRunner::default()->run($ws->root);
-        expect($results)->toHaveCount(16);
+        expect($results)->toHaveCount(18);
 
         foreach ($results as $result) {
             expect($result->passed)->toBeTrue("Gate [{$result->gateId}] failed: ".implode('; ', $result->violations));
@@ -445,11 +447,257 @@ PHP);
         ], write: true);
 
         $results = GateRunner::default()->run($ws->root);
-        expect($results)->toHaveCount(16);
+        expect($results)->toHaveCount(18);
 
         foreach ($results as $result) {
             expect($result->passed)->toBeTrue("Gate [{$result->gateId}] failed: ".implode('; ', $result->violations));
         }
+    } finally {
+        $ws->cleanup();
+    }
+});
+
+it('catches planted violations in migration-loading and zero-leakage gates with exact file and line diagnostics', function (): void {
+    $ws = new TempWorkspace('packman-gates-17-18-');
+
+    try {
+        $ws->seedSchemasFromRepo(packmanRepoRoot());
+        $pkg = $ws->seedCleanMonorepoPackage('acme/guarded', 'packages/guarded', 'Acme\\Guarded\\', 'laravel-package', 'L2');
+        $ws->writePackmanJson([$pkg], [
+            'zero_leakage' => [
+                'forbidden_literals' => ['acme_forbidden_host_token'],
+            ],
+        ]);
+
+        // 1) Guarded ServiceProvider + SchemaMigrationGuard passes migration-loading
+        $ws->write('packages/guarded/src/GuardedServiceProvider.php', <<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+namespace Acme\Guarded;
+
+use Illuminate\Support\ServiceProvider;
+use Packman\Schema\SchemaMigrationGuard;
+
+final class GuardedServiceProvider extends ServiceProvider
+{
+    public function boot(): void
+    {
+        if (config('packman.schema.auto_load_migrations', true) === true) {
+            $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+        }
+
+        if (SchemaMigrationGuard::shouldAutoLoad($this->app)) {
+            $this->loadMigrationsFrom(__DIR__.'/../database/migrations/extra');
+        }
+    }
+}
+PHP);
+
+        $cleanResults = runGateIds($ws, (new MigrationLoadingGate)->id(), (new ZeroLeakageGate)->id());
+        expect($cleanResults['migration-loading']->passed)->toBeTrue()
+            ->and($cleanResults['zero-leakage']->passed)->toBeTrue();
+
+        // 2) Reversed, negated, or unguarded else branches must NOT pass migration-loading
+        $reversedCases = [
+            'false comparison' => "if (config('packman.schema.auto_load_migrations', true) === false) {\n            \$this->loadMigrationsFrom(__DIR__.'/../database/migrations');\n        }",
+            'negated config' => "if (! config('packman.schema.auto_load_migrations', true)) {\n            \$this->loadMigrationsFrom(__DIR__.'/../database/migrations');\n        }",
+            'reversed early return' => "if (config('packman.schema.auto_load_migrations', true)) {\n            return;\n        }\n        \$this->loadMigrationsFrom(__DIR__.'/../database/migrations');",
+            'disjunction bypass' => "if (config('packman.schema.auto_load_migrations', true) || \$alwaysTrue) {\n            \$this->loadMigrationsFrom(__DIR__.'/../database/migrations');\n        }",
+            'unguarded else' => "if (config('packman.schema.auto_load_migrations', true)) {\n            // ok\n        } else {\n            \$this->loadMigrationsFrom(__DIR__.'/../database/migrations');\n        }",
+            'branch overwrites a positive guard' => <<<'BODY'
+$load = config('packman.schema.auto_load_migrations', true);
+if ($override) {
+    $load = true;
+}
+if ($load) {
+    $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+}
+BODY,
+            'elseif overwrites a negated guard' => <<<'BODY'
+$skip = ! config('packman.schema.auto_load_migrations', true);
+if ($first) {
+    $skip = ! config('packman.schema.auto_load_migrations', true);
+} elseif ($override) {
+    $skip = false;
+}
+if (! $skip) {
+    $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+}
+BODY,
+        ];
+
+        foreach ($reversedCases as $label => $body) {
+            $ws->write('packages/guarded/src/GuardedServiceProvider.php', <<<PHP
+<?php
+
+declare(strict_types=1);
+
+namespace Acme\Guarded;
+
+use Illuminate\Support\ServiceProvider;
+
+final class GuardedServiceProvider extends ServiceProvider
+{
+    public function boot(): void
+    {
+        $body
+    }
+}
+PHP);
+            $revResult = runGateIds($ws, (new MigrationLoadingGate)->id());
+            expect($revResult['migration-loading']->passed)->toBeFalse("Expected reversal case [$label] to fail");
+        }
+
+        // 2b) Valid negated early return around SchemaMigrationGuard passes migration-loading
+        $ws->write('packages/guarded/src/GuardedServiceProvider.php', <<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+namespace Acme\Guarded;
+
+use Illuminate\Support\ServiceProvider;
+use Packman\Schema\SchemaMigrationGuard;
+
+final class GuardedServiceProvider extends ServiceProvider
+{
+    public function boot(): void
+    {
+        $autoLoad = config('packman.schema.auto_load_migrations', true);
+        if ($this->app->runningInConsole()) {
+            $autoLoad = true;
+
+            return;
+        } else {
+            $autoLoad = config('packman.schema.auto_load_migrations', true) === true;
+        }
+        if ($autoLoad) {
+            $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+        }
+
+        if (! SchemaMigrationGuard::shouldAutoLoad($this->app)) {
+            return;
+        }
+
+        $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+    }
+}
+PHP);
+        expect(runGateIds($ws, (new MigrationLoadingGate)->id())['migration-loading']->passed)->toBeTrue();
+
+        // 2c) Delegated static helper guarding closure parameter in Nth argument passes when positive and fails when reversed
+        $ws->write('packages/guarded/src/SchemaBootstrap.php', <<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+namespace Acme\Guarded;
+
+use Closure;
+use Illuminate\Contracts\Foundation\Application;
+
+final class SchemaBootstrap
+{
+    /** @param Closure(string): void $load */
+    public static function boot(Application $app, string $dir, Closure $load): void
+    {
+        $autoLoad = $app->make('config')->get('packman.schema.auto_load_migrations', true) === true;
+        if ($autoLoad) {
+            $load($dir);
+        }
+    }
+}
+PHP);
+        $ws->write('packages/guarded/src/GuardedServiceProvider.php', <<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+namespace Acme\Guarded;
+
+use Illuminate\Support\ServiceProvider;
+
+final class GuardedServiceProvider extends ServiceProvider
+{
+    public function boot(): void
+    {
+        SchemaBootstrap::boot($this->app, __DIR__.'/../database/migrations', function (string $path): void {
+            $this->loadMigrationsFrom($path);
+        });
+    }
+}
+PHP);
+        expect(runGateIds($ws, (new MigrationLoadingGate)->id())['migration-loading']->passed)->toBeTrue();
+
+        $ws->write('packages/guarded/src/SchemaBootstrap.php', <<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+namespace Acme\Guarded;
+
+use Closure;
+use Illuminate\Contracts\Foundation\Application;
+
+final class SchemaBootstrap
+{
+    /** @param Closure(string): void $load */
+    public static function boot(Application $app, string $dir, Closure $load): void
+    {
+        $autoLoad = $app->make('config')->get('packman.schema.auto_load_migrations', true) === false;
+        if ($autoLoad) {
+            $load($dir);
+        }
+    }
+}
+PHP);
+        expect(runGateIds($ws, (new MigrationLoadingGate)->id())['migration-loading']->passed)->toBeFalse();
+        @unlink($ws->path('packages/guarded/src/SchemaBootstrap.php'));
+
+        // 3) Planted unguarded loadMigrationsFrom() fails closed with file:line
+        $ws->write('packages/guarded/src/GuardedServiceProvider.php', <<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+namespace Acme\Guarded;
+
+use Illuminate\Support\ServiceProvider;
+
+final class GuardedServiceProvider extends ServiceProvider
+{
+    public function boot(): void
+    {
+        $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+    }
+}
+PHP);
+
+        // 4) Planted synthetic neutral forbidden token in PHP and SQL fails closed with file:line
+        $ws->write('packages/guarded/src/Data/SampleConfig.php', <<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+namespace Acme\Guarded\Data;
+
+final class SampleConfig
+{
+    public const string HOST = 'acme_forbidden_host_token.internal';
+}
+PHP);
+        $ws->write('packages/guarded/database/migrations/2026_11_01_000001_seed.sql', "-- acme_forbidden_host_token\n");
+
+        $failedResults = runGateIds($ws, (new MigrationLoadingGate)->id(), (new ZeroLeakageGate)->id());
+        expect($failedResults['migration-loading']->passed)->toBeFalse()
+            ->and(implode("\n", $failedResults['migration-loading']->violations))
+            ->toContain('packages/guarded/src/GuardedServiceProvider.php:13')
+            ->and($failedResults['zero-leakage']->passed)->toBeFalse()
+            ->and(implode("\n", $failedResults['zero-leakage']->violations))
+            ->toContain('packages/guarded/src/Data/SampleConfig.php:9')
+            ->toContain('packages/guarded/database/migrations/2026_11_01_000001_seed.sql:1');
     } finally {
         $ws->cleanup();
     }

@@ -6,6 +6,10 @@
         "packman-schema": {
             "type": "object",
             "properties": {
+                "auto_load_migrations": {
+                    "type": "boolean",
+                    "default": true
+                },
                 "connection": {
                     "type": [
                         "string",

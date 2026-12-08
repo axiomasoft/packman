@@ -35,7 +35,7 @@
         }
     ],
     "require": {
-        "php": "^8.4",
+        "php": ">=8.4 <8.7",
         "axiomasoft/packman": "^0.1",
         "axiomasoft/packman-filament": "^0.1",
         "axiomasoft/packman-modules": "^0.1",
@@ -60,7 +60,7 @@
         "pestphp/pest": "^5.2",
         "phpstan/extension-installer": "^1.4",
         "phpstan/phpdoc-parser": "^2.3",
-        "phpstan/phpstan": "^2.2.16 <2.3.6",
+        "phpstan/phpstan": "^2.3",
         "phpstan/phpstan-strict-rules": "^2.0.12",
         "rector/rector": "^2.6",
         "symfony/yaml": "^7.2|^8.0"
