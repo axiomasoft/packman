@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Packman\DevTools\Gates\Boundaries;
 
+use Illuminate\Support\ServiceProvider;
 use Packman\Attributes\Api;
 use Packman\DevTools\Contracts\Gates\QualityGate;
 use Packman\DevTools\Data\Gates\GateContext;
@@ -42,6 +43,7 @@ use PhpParser\Node\Identifier;
 use PhpParser\Node\Name;
 use PhpParser\Node\Scalar\String_;
 use PhpParser\Node\Stmt;
+use PhpParser\Node\Stmt\Catch_;
 use PhpParser\Node\Stmt\Class_;
 use PhpParser\Node\Stmt\ClassMethod;
 use PhpParser\Node\Stmt\Do_;
@@ -149,7 +151,7 @@ final readonly class MigrationLoadingGate implements QualityGate
         if ($class->extends instanceof Name) {
             $parent = $class->extends->toString();
 
-            if ($parent === 'Illuminate\\Support\\ServiceProvider' || $class->extends->getLast() === 'ServiceProvider') {
+            if ($parent === ServiceProvider::class || $class->extends->getLast() === 'ServiceProvider') {
                 return true;
             }
         }
@@ -346,12 +348,12 @@ final readonly class MigrationLoadingGate implements QualityGate
         foreach ($finder->find($root, static fn (Node $node): bool => $node instanceof Assign || $node instanceof AssignOp
             || $node instanceof AssignRef || $node instanceof PreInc || $node instanceof PostInc
             || $node instanceof PreDec || $node instanceof PostDec || $node instanceof Unset_
-            || $node instanceof Foreach_ || $node instanceof Stmt\Catch_) as $write) {
+            || $node instanceof Foreach_ || $node instanceof Catch_) as $write) {
             $targets = match (true) {
                 $write instanceof AssignRef => [$write->var, $write->expr],
                 $write instanceof Foreach_ => array_filter([$write->keyVar, $write->valueVar]),
                 $write instanceof Unset_ => $write->vars,
-                $write instanceof Stmt\Catch_ => $write->var === null ? [] : [$write->var],
+                $write instanceof Catch_ => $write->var === null ? [] : [$write->var],
                 $write instanceof Assign, $write instanceof AssignOp, $write instanceof PreInc, $write instanceof PostInc,
                 $write instanceof PreDec, $write instanceof PostDec => [$write->var],
                 default => [],

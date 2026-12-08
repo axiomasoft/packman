@@ -51,7 +51,7 @@ final class JsonDocumentCast implements CastsAttributes
         }
 
         if (is_string($value)) {
-            return (new JsonDocument($value))->canonicalJson;
+            return new JsonDocument($value)->canonicalJson;
         }
 
         if (is_array($value)) {

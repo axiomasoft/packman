@@ -187,15 +187,19 @@ final readonly class FilamentContext
      */
     public static function ownerOf(mixed $component): ?array
     {
-        [$page, $record] = match (true) {
-            $component instanceof RelationManager => [$component->getPageClass(), $component->getOwnerRecord()],
-            $component instanceof ManageRelatedRecords => [$component::class, $component->getRecord()],
-            default => [null, null],
-        };
+        if ($component instanceof RelationManager) {
+            $page = $component->getPageClass();
+            $record = $component->getOwnerRecord();
+        } elseif ($component instanceof ManageRelatedRecords) {
+            $page = $component::class;
+            $record = $component->getRecord();
+        } else {
+            return null;
+        }
 
-        $resource = is_string($page) && is_a($page, ResourcePage::class, true) ? $page::getResource() : null;
+        $resource = is_a($page, ResourcePage::class, true) ? $page::getResource() : null;
 
-        return is_string($resource) && is_subclass_of($resource, FilamentResource::class) && $record instanceof Model
+        return is_string($resource) && is_subclass_of($resource, FilamentResource::class)
             ? [$resource, $record]
             : null;
     }
