@@ -41,7 +41,7 @@ final class FilamentBindingsRegistrar implements PackageRegistrar
             return FilamentOptions::fromArray($merged);
         });
 
-        $app->singletonIf(FilamentSurfaceGate::class, static fn (Application $app): FilamentSurfaceGate => new DefaultFilamentSurfaceGate(
+        $app->scopedIf(FilamentSurfaceGate::class, static fn (Application $app): FilamentSurfaceGate => new DefaultFilamentSurfaceGate(
             gate: $app->make(Gate::class),
             panels: $app->bound(PanelRegistry::class) ? $app->make(PanelRegistry::class) : null,
             admission: self::resolvePanelAdmitter($app),

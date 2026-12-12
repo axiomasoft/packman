@@ -369,13 +369,20 @@ final readonly class DefaultFilamentSurfaceGate implements FilamentSurfaceGate
             return false;
         }
 
-        $admitted = $this->admission->admit($panel, $user, $scope);
+        $snapshot = $scope instanceof ScopeRef ? $scope : new ScopeRef($id);
+
+        try {
+            $admitted = $this->admission->admit($panel, $user, $snapshot);
+        } catch (ScopeUnavailableException) {
+            return false;
+        }
 
         return $admitted !== null
             && ! $admitted->scopedWitness
             && $admitted->scopeType === null
             && $admitted->scopeId === null
             && $admitted->tenant->id() === $id
+            && $scope->id() === $id
             && $this->resolveScope()?->id() === $id;
     }
 

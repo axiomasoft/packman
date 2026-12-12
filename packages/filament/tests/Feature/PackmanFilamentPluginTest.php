@@ -381,6 +381,32 @@ it('fails closed when guardPanel enforces admission without PanelAdmissionGate o
         $resolver->unavailable = false;
         $resolver->scope = null;
         expect(FilamentTestOrderResource::canViewAny())->toBeFalse();
+
+        // Mutable custom ContextScopeInterface is snapshotted before admission and rejected if it mutates.
+        $this->activatePanel($tenantPanel);
+        $mutable = new class implements ContextScopeInterface
+        {
+            private int $reads = 0;
+
+            public function id(): string
+            {
+                return ++$this->reads === 1 ? 'tenant-99' : 'tenant-mutated';
+            }
+        };
+        $resolver->scope = $mutable;
+        expect(FilamentTestOrderResource::canViewAny())->toBeFalse();
+
+        // ScopeUnavailableException raised inside a host admitter fails closed instead of escaping.
+        $resolver->scope = new ScopeRef('tenant-99');
+        $admitter->duringAdmission = static fn (): never => throw new ScopeUnavailableException;
+        expect(FilamentTestOrderResource::canViewAny())->toBeFalse();
+        $admitter->duringAdmission = null;
+
+        // Scoped FilamentSurfaceGate picks up a replaced PanelAdmitter after forgetScopedInstances().
+        $before = app(FilamentSurfaceGate::class);
+        app()->forgetScopedInstances();
+        $after = app(FilamentSurfaceGate::class);
+        expect($after)->not->toBe($before);
     } finally {
         app()->instance(PanelRegistry::class, $originalRegistry);
         app()->forgetInstance(PanelAdmitter::class);
