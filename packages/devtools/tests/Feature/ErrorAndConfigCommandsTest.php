@@ -428,3 +428,80 @@ PHP);
         $ws->cleanup();
     }
 });
+
+it('generates a closed named map from an explicit object template and keeps ordinary sections static', function (): void {
+    $ws = new TempWorkspace('packman-config-pattern-');
+
+    try {
+        $pkg = $ws->seedCleanMonorepoPackage('acme/demo', 'packages/demo', 'Acme\\Demo\\');
+        $ws->write('packages/demo/config/demo.php', <<<'CONFIG'
+<?php
+
+return [
+    /**
+     * @packman-pattern-properties ^pool_[a-z0-9]+$
+     */
+    'pools' => [
+        'pool_a' => [
+            'enabled' => true,
+            /** @var ?int */
+            'limit' => env('LIMIT'),
+            'nested' => ['prefix' => 'p_'],
+        ],
+    ],
+    'fixed' => ['only' => ['enabled' => true]],
+];
+CONFIG);
+
+        $generator = new ConfigSchemaGenerator;
+        expect($generator->sync($ws->root, [$pkg], write: true)['ok'])->toBeTrue()
+            ->and($generator->sync($ws->root, [$pkg], write: false)['ok'])->toBeTrue();
+
+        $file = $ws->path('packages/demo/resources/schemas/config.schema.json');
+        expect(JsonSchemaValidator::validateJsonAgainstFile(
+            '{"demo":{"pools":{"pool_a":{"limit":null},"pool_2":{"enabled":false,"limit":5,"nested":{"prefix":"q_"}}}}}',
+            $file,
+        ))->toBe([]);
+        foreach ([
+            '{"pools":{"other":{}}}',
+            '{"pools":{"pool_2":false}}',
+            '{"pools":{"pool_2":{"limit":"invalid"}}}',
+            '{"pools":{"pool_2":{"nested":{"extra":true}}}}',
+            '{"fixed":{"extra":{"enabled":true}}}',
+        ] as $invalid) {
+            expect(JsonSchemaValidator::validateJsonAgainstFile('{"demo":'.$invalid.'}', $file))->not->toBe([]);
+        }
+    } finally {
+        $ws->cleanup();
+    }
+});
+
+it('refuses invalid or ambiguous pattern declarations without replacing a schema', function (string $annotation, string $map): void {
+    $ws = new TempWorkspace('packman-config-pattern-invalid-');
+
+    try {
+        $pkg = $ws->seedCleanMonorepoPackage('acme/demo', 'packages/demo', 'Acme\\Demo\\');
+        $ws->write('packages/demo/config/demo.php', "<?php return [/** {$annotation} */ 'entries' => {$map}];");
+        $file = $ws->write('packages/demo/resources/schemas/config.schema.json', '{}');
+        $sync = (new ConfigSchemaGenerator)->sync($ws->root, [$pkg], write: true);
+        expect($sync['ok'])->toBeFalse()
+            ->and($sync['changed'])->toBe([])
+            ->and(implode("\n", $sync['diagnostics']))->toContain('@packman-pattern-properties')
+            ->and(file_get_contents($file))->toBe('{}');
+    } finally {
+        $ws->cleanup();
+    }
+})->with([
+    'missing pattern' => ['@packman-pattern-properties', "['a' => ['x' => 1]]"],
+    'unanchored' => ['@packman-pattern-properties [a-z]+', "['a' => ['x' => 1]]"],
+    'invalid range' => ['@packman-pattern-properties ^[z-a]+$', "['a' => ['x' => 1]]"],
+    'empty name allowed' => ['@packman-pattern-properties ^[a-z]*$', "['a' => ['x' => 1]]"],
+    'duplicate' => ['@packman-pattern-properties ^a$ @packman-pattern-properties ^b$', "['a' => ['x' => 1]]"],
+    'no match' => ['@packman-pattern-properties ^b$', "['a' => ['x' => 1]]"],
+    'missing template' => ['@packman-pattern-properties ^[a-z]+$', '[]'],
+    'multiple templates' => ['@packman-pattern-properties ^[a-z]+$', "['a' => ['x' => 1], 'b' => ['x' => 1]]"],
+    'scalar' => ['@packman-pattern-properties ^a$', "['a' => false]"],
+    'empty template' => ['@packman-pattern-properties ^a$', "['a' => []]"],
+    'mixed keys' => ['@packman-pattern-properties ^a$', "['a' => ['x' => 1, 2]]"],
+    'duplicate fields' => ['@packman-pattern-properties ^a$', "['a' => ['x' => 1, 'x' => 2]]"],
+]);

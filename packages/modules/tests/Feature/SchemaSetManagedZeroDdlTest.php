@@ -12,6 +12,7 @@ use Packman\Context\Contracts\ContextResolverInterface;
 use Packman\Context\Contracts\ContextScopeInterface;
 use Packman\Context\Data\ScopeRef;
 use Packman\Modules\Contracts\Definition\ModuleDefinition;
+use Packman\Modules\Contracts\Lifecycle\ModuleActivationGate;
 use Packman\Modules\Contracts\Lifecycle\ModuleLifecycle;
 use Packman\Modules\Contracts\Lifecycle\PurgeHook;
 use Packman\Modules\Contracts\Lifecycle\RecordsRegistrar;
@@ -24,6 +25,7 @@ use Packman\Modules\Enums\Lifecycle\DisableReason;
 use Packman\Modules\Enums\Lifecycle\ModuleState;
 use Packman\Modules\Exceptions\Lifecycle\ModuleUpgradeFailedException;
 use Packman\Modules\Internal\Discovery\ModuleDiscovery;
+use Packman\Modules\Internal\Gate\AllowAllActivationGate;
 use Packman\Modules\Internal\Lifecycle\DatabaseModuleStateReader;
 use Packman\Modules\Internal\Registry\CompiledModuleRegistry;
 use Packman\Modules\Internal\Registry\RepositoryModuleRegistryCache;
@@ -46,6 +48,7 @@ beforeEach(function (): void {
         'modules.ddl_mode' => 'schema_set_managed',
     ]);
     app()->forgetInstance(ModulesOptions::class);
+    $this->app->singleton(ModuleActivationGate::class, AllowAllActivationGate::class);
     $this->app->register(ModulesServiceProvider::class);
 
     $this->purgeRecorder = new class implements PurgeHook

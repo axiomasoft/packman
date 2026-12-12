@@ -36,7 +36,7 @@ final class ErrorsRegistrar implements PackageRegistrar
             return new PackageProblemDefinitions($urnPrefix);
         });
 
-        $app->singleton(ProblemRegistry::class, static fn (Application $app): ProblemRegistry => (new ProblemRegistryFactory)->make($app));
+        $app->singletonIf(ProblemRegistry::class, static fn (Application $app): ProblemRegistry => (new ProblemRegistryFactory)->make($app));
         $app->booted(static fn (Application $app) => $app->make(ProblemRegistry::class));
     }
 }

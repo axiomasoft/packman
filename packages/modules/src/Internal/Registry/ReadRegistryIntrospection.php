@@ -31,6 +31,7 @@ use Packman\Modules\Exceptions\Registry\RegistryInputUnavailable;
 use Packman\Modules\Exceptions\Registry\StaleRegistryRevision;
 use Packman\Modules\Internal\Compiler\InstalledPackages;
 use Packman\Modules\Internal\Compiler\PipelineStages;
+use Packman\Modules\Internal\Gate\TaggedModuleActivationGate;
 
 /**
  * Read-only registry diagnostics over compiled module bytes and optional
@@ -133,9 +134,11 @@ final readonly class ReadRegistryIntrospection implements RegistryIntrospection
         }
 
         $edition = $this->resolveEdition($compiledModule, $context);
-        $gate = $this->activationGate->check(ctx: $context, module: $module, edition: $edition);
+        $gate = $this->activationGate instanceof TaggedModuleActivationGate
+            ? $this->activationGate->configuredDecision($context, $module, $edition)
+            : $this->activationGate->check(ctx: $context, module: $module, edition: $edition);
 
-        if (! $gate->allowed) {
+        if ($gate !== null && ! $gate->allowed) {
             $reasons[] = 'activation_gate_denied';
 
             return new ModuleExplanation(

@@ -24,8 +24,11 @@ final class DoctorRegistrar implements PackageRegistrar
     #[Override]
     public function register(Application $app): void
     {
-        $app->singleton(DoctorRegistry::class, static fn (Application $app): DoctorRegistry => new DoctorRegistry($app));
-        $app->alias(DoctorRegistry::class, DoctorRegistryContract::class);
+        $app->singletonIf(DoctorRegistry::class, static fn (Application $app): DoctorRegistry => new DoctorRegistry($app));
+
+        if (! $app->bound(DoctorRegistryContract::class)) {
+            $app->alias(DoctorRegistry::class, DoctorRegistryContract::class);
+        }
         $app->singleton(DoctorReportBuilder::class);
 
         $app->singleton(ConfigValidCheck::class);

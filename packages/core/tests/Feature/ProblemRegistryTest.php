@@ -7,6 +7,7 @@ use Illuminate\Container\Container;
 use Illuminate\Events\EventServiceProvider;
 use Illuminate\Foundation\Application;
 use Illuminate\Support\Facades\Facade;
+use Packman\Doctor\Contracts\DoctorRegistryContract;
 use Packman\Errors\Contracts\ProblemDefinitionProvider;
 use Packman\Errors\Contracts\ProblemRegistry;
 use Packman\Errors\Data\ErrorDescriptor;
@@ -129,4 +130,27 @@ test('ProblemRegistry rejects unknown persisted identities and descriptor catego
 test('ProblemRegistry constructor types reject dynamic raw strings', function (): void {
     $raw = 'packman.internal_error';
     expect(fn () => new ErrorDescriptor($raw, ErrorCategory::Internal))->toThrow(TypeError::class);
+});
+
+test('kernel registration preserves host aliases and does not resolve a host registry early', function (): void {
+    $previous = Container::getInstance();
+    $app = new Application($this->app->basePath());
+
+    try {
+        $app->instance('config', new ConfigRepository([]));
+        $doctor = Mockery::mock(DoctorRegistryContract::class);
+        $problems = Mockery::mock(ProblemRegistry::class);
+        $app->instance('host.doctor', $doctor);
+        $app->alias('host.doctor', DoctorRegistryContract::class);
+        $app->singleton(ProblemRegistry::class, static fn (): ProblemRegistry => $problems);
+
+        $app->register(PackmanServiceProvider::class);
+
+        expect($app->resolved(ProblemRegistry::class))->toBeFalse()
+            ->and($app->make(ProblemRegistry::class))->toBe($problems)
+            ->and($app->getAlias(DoctorRegistryContract::class))->toBe('host.doctor')
+            ->and($app->make(DoctorRegistryContract::class))->toBe($doctor);
+    } finally {
+        Container::setInstance($previous);
+    }
 });

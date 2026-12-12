@@ -25,6 +25,9 @@ use Packman\Modules\ModulesServiceProvider;
 use Packman\PackmanServiceProvider;
 use Packman\Panels\Builder\PanelBuilder;
 use Packman\Panels\Builder\PanelProvider as BuilderPanelProvider;
+use Packman\Panels\Contracts\Admission\PanelAdmissionGate;
+use Packman\Panels\Contracts\Admission\PanelAdmitter;
+use Packman\Panels\Contracts\Admission\PanelPolicyResolver;
 use Packman\Panels\Contracts\Registry\PanelCatalogue;
 use Packman\Panels\Contracts\Registry\PanelProvider;
 use Packman\Panels\Contracts\Registry\PanelRegistry;
@@ -33,10 +36,14 @@ use Packman\Panels\Data\Panel\PanelContext;
 use Packman\Panels\Data\Panel\PanelDescriptor;
 use Packman\Panels\Data\Panel\PanelReference;
 use Packman\Panels\Data\Subjects\EntityReference;
+use Packman\Panels\Data\Subjects\SubjectChain;
+use Packman\Panels\Data\Subjects\SubjectNode;
 use Packman\Panels\Enums\PanelErrorCode;
 use Packman\Panels\Internal\Admission\PanelsProblemDefinitions;
 use Packman\Panels\Internal\Catalogue\InMemoryPanelCatalogue;
 use Packman\Panels\Internal\Catalogue\ModulePanelCatalogue;
+use Packman\Panels\Internal\Catalogue\PanelCompiler;
+use Packman\Panels\Internal\Catalogue\PanelRecipe;
 use Packman\Panels\Internal\Catalogue\PanelRegistryImpl;
 use Packman\Panels\Laravel\PanelExtensionBridge;
 use Packman\Panels\Laravel\PanelsServiceProvider;
@@ -248,4 +255,62 @@ it('registers configured WithPanels plugin and discovered module panels into Pan
         Container::setInstance($previousContainer);
         Facade::setFacadeApplication($previousFacadeApp);
     }
+});
+
+it('keeps the host admitter and bridges the two panel tags exactly once', function (): void {
+    $previous = Container::getInstance();
+    $app = new Application($this->app->basePath());
+
+    try {
+        $app->instance('config', new ConfigRepository(['packman-panels' => ['provider_tag' => 'host.panels']]));
+        $host = Mockery::mock(PanelAdmitter::class);
+        $app->instance(PanelAdmitter::class, $host);
+        $app->instance('host.panel', new ExtensionBridgeCatalogueProvider);
+        $app->tag(['host.panel'], PanelProvider::class);
+        $app->tag(['host.panel'], 'host.panels');
+        $app->instance('host.second', new ExtensionBridgeCatalogueProvider);
+        $app->tag(['host.second'], PanelProvider::class);
+        $provider = $app->register(PanelsServiceProvider::class);
+        $provider->boot();
+
+        expect($app->make(PanelAdmitter::class))->toBe($host)
+            ->and(iterator_to_array($app->tagged('host.panels')))->toBe([
+                $app->make('host.panel'), $app->make('host.second'),
+            ]);
+    } finally {
+        Container::setInstance($previous);
+    }
+});
+
+it('denies access by default and intersects scopes from all valid tagged gates', function (): void {
+    $app = $this->app;
+    $recipe = new PanelRecipe('admin');
+    (new PanelBuilder($recipe))->label('Admin');
+    $recipe->seal();
+    $panel = (new PanelCompiler)->compile($recipe);
+    $subject = new stdClass;
+    $tenant = new ScopeRef('tenant-1');
+    $chain = new SubjectChain(new SubjectNode('tenant-1', 'user', 'u-1'));
+    $policies = $app->make(PanelPolicyResolver::class);
+    $gate = $app->make(PanelAdmissionGate::class);
+    expect($gate->isMember($panel, $subject, $tenant))->toBeFalse()
+        ->and($gate->hasRole($panel, $subject, $tenant))->toBeFalse()
+        ->and($gate->childScopesWithRole($panel, $subject, $tenant, 'team'))->toBe([])
+        ->and($gate->allowsEntry($panel, $subject, $tenant, 'open'))->toBeFalse()
+        ->and($policies->canView($chain, 'admin', 'slot'))->toBeFalse()
+        ->and($policies->canUpdate($chain, 'admin', 'slot'))->toBeFalse();
+
+    foreach (['first' => ['one', 'two'], 'second' => ['two', 'three']] as $id => $scopes) {
+        $rule = Mockery::mock(PanelAdmissionGate::class);
+        $rule->shouldReceive('isMember')->once()->andReturn(true);
+        $rule->shouldReceive('hasRole')->once()->andReturn(true);
+        $rule->shouldReceive('childScopesWithRole')->once()->andReturn($scopes);
+        $rule->shouldReceive('allowsEntry')->once()->andReturn($id === 'first');
+        $app->instance('host.gate.'.$id, $rule);
+        $app->tag(['host.gate.'.$id], PanelAdmissionGate::class);
+    }
+    expect($gate->isMember($panel, $subject, $tenant))->toBeTrue()
+        ->and($gate->hasRole($panel, $subject, $tenant))->toBeTrue()
+        ->and($gate->childScopesWithRole($panel, $subject, $tenant, 'team'))->toBe(['two'])
+        ->and($gate->allowsEntry($panel, $subject, $tenant, 'open'))->toBeFalse();
 });

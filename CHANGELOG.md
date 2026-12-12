@@ -4,6 +4,10 @@ All notable changes to `axiomasoft/packman-monorepo` will be documented in this 
 
 ## Unreleased
 
+- Keep application bindings and combine tagged module and panel admission policies. New module activations require an explicit policy. Existing activations remain readable. Hosts using the previous permissive default must register a `ModuleActivationGate` implementation before enabling another module.
+- Keep automatic schema discovery enabled by default. Hosts orchestrating their own migrations can opt out with `auto_load_migrations=false`.
+- Respect pattern-based configuration maps while generating the schema of a package.
+
 - Run GitHub Actions for static analysis, quality gates, contract manifests, SQLite tests, PostgreSQL tests, consumer fixtures, and Composer advisories. Dependabot is not used.
 - Reuse parsed sources across quality gates, fail closed on a partial definitions cache or a corrupt module registry, and reload a changed module registry when OPcache is not checking timestamps.
 - Resolve each source file's names once for the surface and error scanners, and decode an unchanged `installed.json` once per process.

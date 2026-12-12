@@ -60,7 +60,7 @@ final class LifecycleRegistrar implements PackageRegistrar
             );
         });
 
-        $app->singleton(RecordsRegistrar::class, static function (Application $app): DatabaseRecordsRegistrar {
+        $app->singletonIf(RecordsRegistrar::class, static function (Application $app): DatabaseRecordsRegistrar {
             $options = $app->make(ModulesOptions::class);
 
             return new DatabaseRecordsRegistrar(
@@ -78,7 +78,7 @@ final class LifecycleRegistrar implements PackageRegistrar
             packageTypes: $app->make(ModulesOptions::class)->packageTypes,
         ));
 
-        $app->singleton(ModuleLifecycle::class, static fn (Application $app): DatabaseModuleLifecycle => self::moduleLifecycle($app));
+        $app->singletonIf(ModuleLifecycle::class, static fn (Application $app): DatabaseModuleLifecycle => self::moduleLifecycle($app));
     }
 
     /**

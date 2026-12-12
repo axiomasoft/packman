@@ -21,6 +21,7 @@ use Packman\Modules\Enums\Lifecycle\DisableReason;
 use Packman\Modules\Events\Lifecycle\ModuleEnabled;
 use Packman\Modules\Exceptions\Lifecycle\ModuleEnableFailedException;
 use Packman\Modules\Internal\Discovery\ModuleDiscovery;
+use Packman\Modules\Internal\Gate\AllowAllActivationGate;
 use Packman\Modules\Internal\Lifecycle\DatabaseModuleLifecycle;
 use Packman\Modules\Internal\Lifecycle\DatabaseRecordsRegistrar;
 use Packman\Modules\Internal\Schema\ModulesSchemaSets;
@@ -45,6 +46,7 @@ beforeEach(function (): void {
     config(['database.default' => 'pgsql', 'modules.connection' => 'pgsql']);
     DB::statement('DROP SCHEMA IF EXISTS public CASCADE');
     DB::statement('CREATE SCHEMA public');
+    $this->app->singleton(ModuleActivationGate::class, AllowAllActivationGate::class);
     $this->app->register(ModulesServiceProvider::class);
     $this->migrateSchemaSets(['axiomasoft/packman-modules:tenant'], 'pgsql');
     StubDatabaseFeatureFlags::ensureTable('pgsql');

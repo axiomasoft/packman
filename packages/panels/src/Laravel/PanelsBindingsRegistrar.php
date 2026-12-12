@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Packman\Panels\Laravel;
 
+use Closure;
+use Illuminate\Container\Container as LaravelContainer;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Foundation\Application;
 use Override;
@@ -22,7 +24,9 @@ use Packman\Panels\Contracts\Registry\PanelRegistry;
 use Packman\Panels\Contracts\Subjects\PanelFormProjector;
 use Packman\Panels\Contracts\Subjects\PanelSubjectResolver;
 use Packman\Panels\Contracts\Subjects\SubjectChainResolver;
+use Packman\Panels\Internal\Admission\DenyAllPanelPolicyResolver;
 use Packman\Panels\Internal\Admission\PanelAdmission;
+use Packman\Panels\Internal\Admission\TaggedPanelAdmissionGate;
 use Packman\Panels\Internal\Catalogue\InMemoryPanelCatalogue;
 use Packman\Panels\Internal\Catalogue\ModulePanelCatalogue;
 use Packman\Panels\Internal\Catalogue\PanelCompiler;
@@ -55,21 +59,26 @@ final class PanelsBindingsRegistrar implements PackageRegistrar
             return new PanelRegistryImpl($app, $compiler);
         });
 
-        $app->singleton(PanelAdmission::class, static fn (Application $app): PanelAdmission => new PanelAdmission(
+        $app->singletonIf(PanelAdmissionGate::class, TaggedPanelAdmissionGate::class);
+        $app->singletonIf(PanelPolicyResolver::class, DenyAllPanelPolicyResolver::class);
+        $app->singletonIf(PanelAdmission::class, static fn (Application $app): PanelAdmission => new PanelAdmission(
             gate: $app->make(PanelAdmissionGate::class),
         ));
-        $app->alias(PanelAdmission::class, PanelAdmitter::class);
 
-        $app->singleton(SubjectChainResolver::class, static fn (Application $app): PanelSubjects => new PanelSubjects(
+        if (! $app->bound(PanelAdmitter::class)) {
+            $app->alias(PanelAdmission::class, PanelAdmitter::class);
+        }
+
+        $app->singletonIf(SubjectChainResolver::class, static fn (Application $app): PanelSubjects => new PanelSubjects(
             resolver: $app->make(PanelSubjectResolver::class),
         ));
 
-        $app->singleton(PanelFormProjector::class, static fn (Application $app): PanelFormProjection => new PanelFormProjection(
+        $app->singletonIf(PanelFormProjector::class, static fn (Application $app): PanelFormProjection => new PanelFormProjection(
             subjects: $app->make(SubjectChainResolver::class),
             policies: $app->make(PanelPolicyResolver::class),
         ));
 
-        $app->singleton(PanelCatalogue::class, static function (Application $app): PanelCatalogue {
+        $app->singletonIf(PanelCatalogue::class, static function (Application $app): PanelCatalogue {
             self::registerExtensionPanels($app);
             $providers = self::panelProviders($app);
 
@@ -101,7 +110,7 @@ final class PanelsBindingsRegistrar implements PackageRegistrar
     #[Override]
     public function boot(Application $app): void
     {
-        $app->make(PanelsOptions::class);
+        $this->bridgeTaggedPanelProviders($app);
 
         $app->booted(static function () use ($app): void {
             self::registerExtensionPanels($app);
@@ -114,6 +123,32 @@ final class PanelsBindingsRegistrar implements PackageRegistrar
                 }
             }
         });
+    }
+
+    private function bridgeTaggedPanelProviders(Application $app): void
+    {
+        $providerTag = $app->make(PanelsOptions::class)->providerTag;
+
+        if ($providerTag === PanelProvider::class) {
+            return;
+        }
+
+        $readTags = Closure::bind(
+            fn (string $tag): array => $this->tags[$tag] ?? [],
+            $app,
+            LaravelContainer::class,
+        );
+
+        $existing = array_fill_keys(array_filter($readTags($providerTag), is_string(...)), true);
+
+        foreach ($readTags(PanelProvider::class) as $abstract) {
+            if (! is_string($abstract) || isset($existing[$abstract])) {
+                continue;
+            }
+
+            $app->tag([$abstract], $providerTag);
+            $existing[$abstract] = true;
+        }
     }
 
     private static function registerExtensionPanels(Application $app): void

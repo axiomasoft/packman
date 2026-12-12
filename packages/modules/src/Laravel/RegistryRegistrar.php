@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace Packman\Modules\Laravel;
 
+use Closure;
 use Illuminate\Contracts\Cache\Factory as CacheFactory;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Foundation\Application as FoundationApplication;
 use Override;
 use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
@@ -27,11 +29,13 @@ use Packman\Modules\Internal\Compiler\FieldCastMap;
 use Packman\Modules\Internal\Compiler\RegistryCompiler;
 use Packman\Modules\Internal\Discovery\ModuleDiscovery;
 use Packman\Modules\Internal\Entities\InMemoryEntityRegistry;
-use Packman\Modules\Internal\Gate\AllowAllActivationGate;
+use Packman\Modules\Internal\Gate\TaggedModuleActivationGate;
 use Packman\Modules\Internal\Registry\CompiledModuleRegistry;
 use Packman\Modules\Internal\Registry\ReadRegistryIntrospection;
 use Packman\Modules\Internal\Registry\RepositoryModuleRegistryCache;
 use Packman\Modules\Internal\Support\ModulesOptions;
+use WeakMap;
+use WeakReference;
 
 #[Spi(kind: SpiKind::Call, since: '1.0')]
 final class RegistryRegistrar implements PackageRegistrar
@@ -39,6 +43,9 @@ final class RegistryRegistrar implements PackageRegistrar
     use RegistersNothingOnBoot;
 
     private const string INSTALLED_JSON = 'vendor/composer/installed.json';
+
+    /** @var WeakMap<Application, array<class-string, WeakReference<object>>>|null */
+    private static ?WeakMap $ownedRegistries = null;
 
     #[Override]
     public function register(Application $app): void
@@ -54,7 +61,7 @@ final class RegistryRegistrar implements PackageRegistrar
             return ModulesOptions::fromArray($discovery + array_replace_recursive($primary, $scoped));
         });
 
-        $app->singleton(FieldCastRegistry::class, FieldCastMap::class);
+        $app->singletonIf(FieldCastRegistry::class, FieldCastMap::class);
         $app->bindIf(ModuleCompilation::class, RegistryCompiler::class);
         $app->when(RegistryCompiler::class)->needs('$sections')->giveTagged(ManifestSectionCompiler::class);
         $app->when(RegistryCompiler::class)->needs('$installedJsonPath')->give(static fn (Application $app): string => $app->basePath(self::INSTALLED_JSON));
@@ -68,7 +75,8 @@ final class RegistryRegistrar implements PackageRegistrar
                 ->make(ModuleRegistry::class)
                 ->isActive($module, $ctx),
         ));
-        $app->singleton(
+        self::registrySingleton(
+            $app,
             EntityRegistry::class,
             static fn (Application $app): InMemoryEntityRegistry => $app->make(InMemoryEntityRegistry::class),
         );
@@ -89,8 +97,8 @@ final class RegistryRegistrar implements PackageRegistrar
             $app->alias(ModuleDiscovery::class, ModuleDiscoveryContract::class);
         }
 
-        // Boxed default: billing/entitlement gate is an application concern.
-        $app->singletonIf(ModuleActivationGate::class, AllowAllActivationGate::class);
+        // Explicit host gates take precedence. Without one, all tagged gates must agree.
+        $app->singletonIf(ModuleActivationGate::class, TaggedModuleActivationGate::class);
 
         // Registry cache WITHOUT tags: store/ttl/prefix from Options.
         $app->singletonIf(ModuleRegistryCache::class, static fn (Application $app): RepositoryModuleRegistryCache => new RepositoryModuleRegistryCache(
@@ -98,7 +106,7 @@ final class RegistryRegistrar implements PackageRegistrar
             options: $app->make(ModulesOptions::class),
         ));
 
-        $app->singleton(ModuleRegistry::class, static function (Application $app): CompiledModuleRegistry {
+        self::registrySingleton($app, ModuleRegistry::class, static function (Application $app): CompiledModuleRegistry {
             $options = $app->make(ModulesOptions::class);
 
             return new CompiledModuleRegistry(
@@ -110,7 +118,7 @@ final class RegistryRegistrar implements PackageRegistrar
             );
         });
 
-        $app->singleton(RegistryIntrospection::class, static function (Application $app): ReadRegistryIntrospection {
+        self::registrySingleton($app, RegistryIntrospection::class, static function (Application $app): ReadRegistryIntrospection {
             $options = $app->make(ModulesOptions::class);
 
             return new ReadRegistryIntrospection(
@@ -120,6 +128,36 @@ final class RegistryRegistrar implements PackageRegistrar
                 failIfMissing: $app->environment('production'),
                 installedJsonPath: $app->basePath(self::INSTALLED_JSON),
             );
+        });
+    }
+
+    /**
+     * Forced provider registration after compilation must discard projections built from the old
+     * file or environment. Invalidate only the exact singleton created by this registrar.
+     *
+     * @param  class-string  $contract
+     * @param  Closure(Application): object  $factory
+     */
+    private static function registrySingleton(Application $app, string $contract, Closure $factory): void
+    {
+
+        if ($app->bound($contract)) {
+            $previous = (self::$ownedRegistries[$app][$contract] ?? null)?->get();
+
+            if ($previous !== null && $app instanceof FoundationApplication && ! $app->isAlias($contract)
+                && $app->resolved($contract) && $app->isShared($contract) && $app->make($contract) === $previous) {
+                $app->forgetInstance($contract);
+            }
+
+            return;
+        }
+
+        $app->singleton($contract, static function (Application $app) use ($contract, $factory): object {
+            $instance = $factory($app);
+            self::$ownedRegistries ??= new WeakMap;
+            self::$ownedRegistries[$app] = [...(self::$ownedRegistries[$app] ?? []), $contract => WeakReference::create($instance)];
+
+            return $instance;
         });
     }
 }

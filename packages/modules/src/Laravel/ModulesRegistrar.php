@@ -20,7 +20,7 @@ final class ModulesRegistrar implements PackageRegistrar
     #[Override]
     public function register(Application $app): void
     {
-        $app->singleton(ModuleRegistrar::class, static fn (): ServiceProviderModuleRegistrar => new ServiceProviderModuleRegistrar(ApplicationLocator::current(...)));
+        $app->singletonIf(ModuleRegistrar::class, static fn (): ServiceProviderModuleRegistrar => new ServiceProviderModuleRegistrar(ApplicationLocator::current(...)));
     }
 
     #[Override]

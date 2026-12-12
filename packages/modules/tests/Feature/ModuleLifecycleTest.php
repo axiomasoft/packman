@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Cache\ArrayStore;
 use Illuminate\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Events\Dispatcher;
@@ -21,6 +22,7 @@ use Packman\Context\Data\ActorRef;
 use Packman\Context\Data\ScopeRef;
 use Packman\Events\DomainEvent;
 use Packman\Features\Contracts\FeatureFlagsInterface;
+use Packman\Modules\Contracts\Lifecycle\ModuleActivationGate;
 use Packman\Modules\Contracts\Lifecycle\ModuleLifecycle;
 use Packman\Modules\Contracts\Lifecycle\RecordsRegistrar;
 use Packman\Modules\Contracts\Registry\ModuleRegistry;
@@ -40,6 +42,8 @@ use Packman\Modules\Exceptions\Lifecycle\MissingDependencyException;
 use Packman\Modules\Exceptions\Lifecycle\ModuleEnableFailedException;
 use Packman\Modules\Exceptions\Lifecycle\ModuleUpgradeFailedException;
 use Packman\Modules\Internal\Discovery\ModuleDiscovery;
+use Packman\Modules\Internal\Gate\AllowAllActivationGate;
+use Packman\Modules\Internal\Gate\TaggedModuleActivationGate;
 use Packman\Modules\Internal\Lifecycle\DatabaseModuleLifecycle;
 use Packman\Modules\Internal\Lifecycle\DatabaseModuleStateReader;
 use Packman\Modules\Internal\Lifecycle\DatabaseRecordsRegistrar;
@@ -139,6 +143,7 @@ beforeEach(function (): void {
 
     config(['modules.connection' => LIFECYCLE_TEST_CONNECTION]);
     app()->forgetInstance(ModulesOptions::class);
+    $this->app->singleton(ModuleActivationGate::class, AllowAllActivationGate::class);
     $this->app->register(ModulesServiceProvider::class);
 
     $this->app->instance(ModuleDiscovery::class, new ModuleDiscovery(fallbackModules: [
@@ -598,6 +603,20 @@ it('derives pendingUpgrade from codeVersion vs. the stored dbVersion, never stor
 
     expect(lifecycleFor(codeVersions: ['packman/stub-base' => '1.3.0'])->status('packman/stub-base')->pendingUpgrade)->toBeFalse()
         ->and(lifecyclePg()->table('mod_modules')->where('name', 'packman/stub-base')->value('version'))->toBe('1.3.0');
+});
+
+it('keeps existing activations and rejects new ones when the host no longer supplies a gate', function (): void {
+    $lifecycle = lifecycleFor(migrationPaths: ['packman/stub-base' => lifecycleStubsPath('base')]);
+    $lifecycle->enable('packman/stub-base');
+    $this->app->singleton(ModuleActivationGate::class, TaggedModuleActivationGate::class);
+
+    $lifecycle->enable('packman/stub-base');
+    expect(fn () => $lifecycle->enable('packman/stub-dependent'))
+        ->toThrow(AuthorizationException::class, 'activation_gate_unconfigured');
+
+    expect(resolve(ModuleRegistry::class)->isActive('packman/stub-base', lifecycleCtx()))->toBeTrue()
+        ->and(lifecyclePg()->table('mod_lifecycle_log')->where('module_name', 'packman/stub-base')->where('operation', 'enable')->count())->toBe(1)
+        ->and(lifecyclePg()->table('mod_modules')->where('name', 'packman/stub-dependent')->exists())->toBeFalse();
 });
 
 it('makes an enabled module isActive immediately — epoch invalidation, no TTL wait (D39, test б)', function (): void {

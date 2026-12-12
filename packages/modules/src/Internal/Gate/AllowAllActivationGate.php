@@ -10,9 +10,8 @@ use Packman\Modules\Contracts\Lifecycle\ModuleActivationGate;
 use Packman\Modules\Data\Lifecycle\ModuleActivationDecision;
 
 /**
- * Boxed default — no billing gate exists outside cloud, so every
- * module/edition is allowed. The application injects a cloud-aware
- * implementation for SaaS installs.
+ * Explicit approval for package-owned fixtures. Applications provide a
+ * ModuleActivationGate implementation when new activations are permitted.
  *
  * @internal spec: D10
  */

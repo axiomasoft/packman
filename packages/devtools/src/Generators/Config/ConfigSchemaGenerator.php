@@ -8,6 +8,7 @@ use Packman\Attributes\Api;
 use Packman\Config\Contracts\ConfigSection;
 use Packman\Config\Data\CompileContext;
 use Packman\DevTools\Internal\Config\SchemaRecordingReader;
+use PhpParser\Comment\Doc;
 use PhpParser\Node;
 use PhpParser\Node\Arg;
 use PhpParser\Node\ArrayItem;
@@ -37,6 +38,7 @@ use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use ReflectionClass;
 use SplFileInfo;
+use UnexpectedValueException;
 
 /**
  * Builds JSON Schema Draft 2020-12 configuration schemas from package config/*.php files and ConfigSection classes.
@@ -62,7 +64,14 @@ final class ConfigSchemaGenerator
 
         foreach ($packages as $pkg) {
             $pkgDir = rtrim($rootPath, '/').'/'.trim($pkg['path'], '/');
-            $schema = $this->generateForPackage($pkg['name'], $pkgDir);
+
+            try {
+                $schema = $this->generateForPackage($pkg['name'], $pkgDir);
+            } catch (UnexpectedValueException $error) {
+                $diagnostics[] = sprintf('[%s] %s', $pkg['name'], $error->getMessage());
+
+                continue;
+            }
 
             if ($schema === null) {
                 continue;
@@ -187,12 +196,25 @@ final class ConfigSchemaGenerator
         $hasStringKeys = false;
 
         foreach ($array->items as $item) {
+            $pattern = $this->propertyPattern($item);
+
             if (! $item->key instanceof String_) {
+                if ($pattern !== null) {
+                    throw new UnexpectedValueException('@packman-pattern-properties requires a literal section name.');
+                }
+
                 continue;
             }
 
             $hasStringKeys = true;
-            $properties[$item->key->value] = $this->itemExprToSchema($item);
+            $name = $item->key->value;
+
+            if (isset($properties[$name]) && ($pattern !== null || isset($properties[$name]['patternProperties']))) {
+                throw new UnexpectedValueException('Duplicate section with @packman-pattern-properties.');
+            }
+            $properties[$name] = $pattern === null
+                ? $this->itemExprToSchema($item)
+                : $this->namedEntriesSchema($item, $pattern);
         }
 
         if (! $hasStringKeys) {
@@ -206,6 +228,66 @@ final class ConfigSchemaGenerator
         return [
             'type' => 'object',
             'properties' => $properties,
+            'additionalProperties' => false,
+        ];
+    }
+
+    /**
+     * @packman-pattern-properties on a map declares its sole named entry as the object template.
+     * Accept anchored identifier patterns with literal characters, ASCII classes and quantifiers
+     * shared by JSON Schema and PCRE. Never infer a dynamic map from a single key alone.
+     */
+    private function propertyPattern(ArrayItem $item): ?string
+    {
+        $doc = '';
+        foreach ($item->getComments() as $comment) {
+            if ($comment instanceof Doc) {
+                $doc .= $comment->getText()."\n";
+            }
+        }
+
+        if (! str_contains($doc, '@packman-pattern-properties')) {
+            return null;
+        }
+
+        if (substr_count($doc, '@packman-pattern-properties') !== 1
+            || preg_match('/@packman-pattern-properties[ \t]+(\^[^~\s]+\$)[ \t]*(?=\*\/|\R)/', $doc, $match) !== 1
+            || preg_match('/\A\^(?:(?:[a-zA-Z0-9_-]|\[[a-zA-Z0-9_.-]+\])(?:[+*?]|\{\d+(?:,\d*)?\})?)+\$\z/', $match[1]) !== 1
+            || @preg_match('~'.$match[1].'~D', '') !== 0) {
+            throw new UnexpectedValueException('Expected one @packman-pattern-properties with a valid anchored non-empty name pattern.');
+        }
+
+        return $match[1];
+    }
+
+    /** @return array<string, mixed> */
+    private function namedEntriesSchema(ArrayItem $item, string $pattern): array
+    {
+        $map = $item->value;
+
+        if (! $map instanceof Array_ || count($map->items) !== 1) {
+            throw new UnexpectedValueException('@packman-pattern-properties requires exactly one named object template.');
+        }
+
+        $template = $map->items[0];
+
+        if (! $template->key instanceof String_ || preg_match('~'.$pattern.'~D', $template->key->value) !== 1
+            || ! $template->value instanceof Array_ || $template->value->items === []
+            || $this->propertyPattern($template) !== null) {
+            throw new UnexpectedValueException('@packman-pattern-properties requires a matching non-empty object template.');
+        }
+
+        $fields = [];
+        foreach ($template->value->items as $field) {
+            if (! $field->key instanceof String_ || isset($fields[$field->key->value])) {
+                throw new UnexpectedValueException('@packman-pattern-properties requires unique literal template fields.');
+            }
+            $fields[$field->key->value] = true;
+        }
+
+        return [
+            'type' => 'object',
+            'patternProperties' => [$pattern => $this->arrayExprToSchema($template->value)],
             'additionalProperties' => false,
         ];
     }

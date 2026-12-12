@@ -264,6 +264,29 @@ it('separates missing input, unknown extenders and stale revisions (INTRO-07)', 
     }
 });
 
+it('distinguishes an absent activation policy from an explicit tagged denial for an enabled tenant', function (): void {
+    $registry = introCompileFixture($this->cachePath);
+    $gate = resolve(ModuleActivationGate::class);
+    $introspection = introIntrospection($registry, $this->cachePath, $gate);
+    $ctx = introTenant();
+    $decision = $gate->check($ctx, 'example/demo', 'standard');
+
+    expect($decision->allowed)->toBeFalse()
+        ->and($decision->reason)->toBe('activation_gate_unconfigured')
+        ->and($registry->isActive('example/demo', $ctx))->toBeTrue()
+        ->and($introspection->why('example/demo', $ctx)->status)->toBe('active');
+
+    $deny = Mockery::mock(ModuleActivationGate::class);
+    $deny->shouldReceive('check')->once()->andReturn(ModuleActivationDecision::deny('activation_gate_unconfigured'));
+    app()->instance('test.deny', $deny);
+    app()->tag(['test.deny'], ModuleActivationGate::class);
+    $denied = $introspection->why('example/demo', $ctx);
+
+    expect($denied->status)->toBe('inactive')
+        ->and($denied->reasons)->toContain('activation_gate_denied')
+        ->and($registry->isActive('example/demo', $ctx))->toBeTrue();
+});
+
 it('reports activation gate denial with tenant verdict (INTRO-02)', function (): void {
     $registry = introCompileFixture($this->cachePath);
     $gate = Mockery::mock(ModuleActivationGate::class);
