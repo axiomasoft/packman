@@ -8,7 +8,7 @@
 
 ## Write a module or plugin
 
-Install version `0.1.2` from the [public versioned Composer repository](docs/reference/installation.md).
+Install version `0.1.3` from the [public versioned Composer repository](docs/reference/installation.md).
 The [architecture decisions](docs/architecture/kernel-boundaries.md#5-decisions-shared-with-package-authors-and-application-owners)
 explain what Packman provides, what a product package owns, and what the host controls.
 

@@ -1,7 +1,7 @@
 {
     "packages": {
         "axiomasoft/packman": {
-            "0.1.2": {
+            "0.1.3": {
                 "name": "axiomasoft/packman",
                 "description": "Packman unified ecosystem kernel — attributes, foundation registrars, context contracts, JsonDocument, configuration options/compiler/cache, RFC 9457 error registry, doctor diagnostics, domain events, features, and settings contracts.",
                 "type": "library",
@@ -29,7 +29,7 @@
                     "security": "https://github.com/axiomasoft/packman/blob/main/SECURITY.md"
                 },
                 "require": {
-                    "php": "^8.4",
+                    "php": ">=8.4 <8.7",
                     "psr/clock": "^1.0"
                 },
                 "suggest": {
@@ -76,21 +76,21 @@
                         "dev-main": "0.1.x-dev"
                     }
                 },
-                "version": "0.1.2",
+                "version": "0.1.3",
                 "source": {
                     "type": "git",
                     "url": "https://github.com/axiomasoft/packman.git",
-                    "reference": "v0.1.2"
+                    "reference": "v0.1.3"
                 },
                 "dist": {
                     "type": "zip",
-                    "url": "https://api.github.com/repos/axiomasoft/packman/zipball/v0.1.2",
-                    "reference": "v0.1.2"
+                    "url": "https://api.github.com/repos/axiomasoft/packman/zipball/v0.1.3",
+                    "reference": "v0.1.3"
                 }
             }
         },
         "axiomasoft/packman-devtools": {
-            "0.1.2": {
+            "0.1.3": {
                 "name": "axiomasoft/packman-devtools",
                 "description": "Shared monorepo quality gates, API/error/config scanners, scaffolding stubs, Rector rules, AI pack sync, and subtree split tools for Packman.",
                 "type": "library",
@@ -111,7 +111,7 @@
                     "packages/devtools/bin/packman"
                 ],
                 "require": {
-                    "php": "^8.4",
+                    "php": ">=8.4 <8.7",
                     "axiomasoft/packman": "^0.1",
                     "illuminate/support": "^12.0|^13.0",
                     "nette/neon": "^3.4",
@@ -146,21 +146,21 @@
                         "dev-main": "0.1.x-dev"
                     }
                 },
-                "version": "0.1.2",
+                "version": "0.1.3",
                 "source": {
                     "type": "git",
                     "url": "https://github.com/axiomasoft/packman.git",
-                    "reference": "v0.1.2"
+                    "reference": "v0.1.3"
                 },
                 "dist": {
                     "type": "zip",
-                    "url": "https://api.github.com/repos/axiomasoft/packman/zipball/v0.1.2",
-                    "reference": "v0.1.2"
+                    "url": "https://api.github.com/repos/axiomasoft/packman/zipball/v0.1.3",
+                    "reference": "v0.1.3"
                 }
             }
         },
         "axiomasoft/packman-filament": {
-            "0.1.2": {
+            "0.1.3": {
                 "name": "axiomasoft/packman-filament",
                 "description": "Universal Packman Filament 5 plugin wiring, Livewire/Filament security hooks, and stateless encrypted BindingEditor helpers.",
                 "type": "library",
@@ -178,7 +178,7 @@
                     "security": "https://github.com/axiomasoft/packman/blob/main/SECURITY.md"
                 },
                 "require": {
-                    "php": "^8.4",
+                    "php": ">=8.4 <8.7",
                     "axiomasoft/packman": "^0.1",
                     "axiomasoft/packman-panels": "^0.1",
                     "filament/filament": "^5.0",
@@ -210,21 +210,21 @@
                         "dev-main": "0.1.x-dev"
                     }
                 },
-                "version": "0.1.2",
+                "version": "0.1.3",
                 "source": {
                     "type": "git",
                     "url": "https://github.com/axiomasoft/packman.git",
-                    "reference": "v0.1.2"
+                    "reference": "v0.1.3"
                 },
                 "dist": {
                     "type": "zip",
-                    "url": "https://api.github.com/repos/axiomasoft/packman/zipball/v0.1.2",
-                    "reference": "v0.1.2"
+                    "url": "https://api.github.com/repos/axiomasoft/packman/zipball/v0.1.3",
+                    "reference": "v0.1.3"
                 }
             }
         },
         "axiomasoft/packman-modules": {
-            "0.1.2": {
+            "0.1.3": {
                 "name": "axiomasoft/packman-modules",
                 "description": "Universal Packman Composer-discovered DB-backed platform module and plugin compiler, lifecycle FSM, schema ownership claims, and PHPStan boundary rules.",
                 "type": "library",
@@ -242,7 +242,7 @@
                     "security": "https://github.com/axiomasoft/packman/blob/main/SECURITY.md"
                 },
                 "require": {
-                    "php": "^8.4",
+                    "php": ">=8.4 <8.7",
                     "axiomasoft/packman": "^0.1",
                     "axiomasoft/packman-schema": "^0.1",
                     "illuminate/console": "^12.0|^13.0",
@@ -282,21 +282,21 @@
                         "dev-main": "0.1.x-dev"
                     }
                 },
-                "version": "0.1.2",
+                "version": "0.1.3",
                 "source": {
                     "type": "git",
                     "url": "https://github.com/axiomasoft/packman.git",
-                    "reference": "v0.1.2"
+                    "reference": "v0.1.3"
                 },
                 "dist": {
                     "type": "zip",
-                    "url": "https://api.github.com/repos/axiomasoft/packman/zipball/v0.1.2",
-                    "reference": "v0.1.2"
+                    "url": "https://api.github.com/repos/axiomasoft/packman/zipball/v0.1.3",
+                    "reference": "v0.1.3"
                 }
             }
         },
         "axiomasoft/packman-panels": {
-            "0.1.2": {
+            "0.1.3": {
                 "name": "axiomasoft/packman-panels",
                 "description": "Universal Packman headless panel descriptors, two-phase PanelRegistry/PanelRecipe builder, slot/form data projection, admission evaluation, and SQL saved views.",
                 "type": "library",
@@ -314,7 +314,7 @@
                     "security": "https://github.com/axiomasoft/packman/blob/main/SECURITY.md"
                 },
                 "require": {
-                    "php": "^8.4",
+                    "php": ">=8.4 <8.7",
                     "axiomasoft/packman": "^0.1",
                     "axiomasoft/packman-schema": "^0.1",
                     "illuminate/contracts": "^12.0|^13.0",
@@ -349,21 +349,21 @@
                         "dev-main": "0.1.x-dev"
                     }
                 },
-                "version": "0.1.2",
+                "version": "0.1.3",
                 "source": {
                     "type": "git",
                     "url": "https://github.com/axiomasoft/packman.git",
-                    "reference": "v0.1.2"
+                    "reference": "v0.1.3"
                 },
                 "dist": {
                     "type": "zip",
-                    "url": "https://api.github.com/repos/axiomasoft/packman/zipball/v0.1.2",
-                    "reference": "v0.1.2"
+                    "url": "https://api.github.com/repos/axiomasoft/packman/zipball/v0.1.3",
+                    "reference": "v0.1.3"
                 }
             }
         },
         "axiomasoft/packman-plugins": {
-            "0.1.2": {
+            "0.1.3": {
                 "name": "axiomasoft/packman-plugins",
                 "description": "Universal Packman intra-package plugin graph compiler, capabilities, typed slots, and immutable contribution registry.",
                 "type": "library",
@@ -381,7 +381,7 @@
                     "security": "https://github.com/axiomasoft/packman/blob/main/SECURITY.md"
                 },
                 "require": {
-                    "php": "^8.4",
+                    "php": ">=8.4 <8.7",
                     "axiomasoft/packman": "^0.1.1",
                     "illuminate/console": "^12.0|^13.0",
                     "illuminate/container": "^12.0|^13.0",
@@ -417,21 +417,21 @@
                         "dev-main": "0.1.x-dev"
                     }
                 },
-                "version": "0.1.2",
+                "version": "0.1.3",
                 "source": {
                     "type": "git",
                     "url": "https://github.com/axiomasoft/packman.git",
-                    "reference": "v0.1.2"
+                    "reference": "v0.1.3"
                 },
                 "dist": {
                     "type": "zip",
-                    "url": "https://api.github.com/repos/axiomasoft/packman/zipball/v0.1.2",
-                    "reference": "v0.1.2"
+                    "url": "https://api.github.com/repos/axiomasoft/packman/zipball/v0.1.3",
+                    "reference": "v0.1.3"
                 }
             }
         },
         "axiomasoft/packman-schema": {
-            "0.1.2": {
+            "0.1.3": {
                 "name": "axiomasoft/packman-schema",
                 "description": "Universal Packman schema governance, schema sets, table ownership, prefix fingerprinting, PostgreSQL constraint naming, and step compiler.",
                 "type": "library",
@@ -449,7 +449,7 @@
                     "security": "https://github.com/axiomasoft/packman/blob/main/SECURITY.md"
                 },
                 "require": {
-                    "php": "^8.4",
+                    "php": ">=8.4 <8.7",
                     "axiomasoft/packman": "^0.1",
                     "illuminate/console": "^12.0|^13.0",
                     "illuminate/contracts": "^12.0|^13.0",
@@ -480,21 +480,21 @@
                         "dev-main": "0.1.x-dev"
                     }
                 },
-                "version": "0.1.2",
+                "version": "0.1.3",
                 "source": {
                     "type": "git",
                     "url": "https://github.com/axiomasoft/packman.git",
-                    "reference": "v0.1.2"
+                    "reference": "v0.1.3"
                 },
                 "dist": {
                     "type": "zip",
-                    "url": "https://api.github.com/repos/axiomasoft/packman/zipball/v0.1.2",
-                    "reference": "v0.1.2"
+                    "url": "https://api.github.com/repos/axiomasoft/packman/zipball/v0.1.3",
+                    "reference": "v0.1.3"
                 }
             }
         },
         "axiomasoft/packman-testkit": {
-            "0.1.2": {
+            "0.1.3": {
                 "name": "axiomasoft/packman-testkit",
                 "description": "Shared testing harnesses, PostgreSQL database isolation, concurrency barriers, contract assertions, and fake recorders for Packman packages.",
                 "type": "library",
@@ -512,7 +512,7 @@
                     "security": "https://github.com/axiomasoft/packman/blob/main/SECURITY.md"
                 },
                 "require": {
-                    "php": "^8.4",
+                    "php": ">=8.4 <8.7",
                     "axiomasoft/packman": "^0.1",
                     "axiomasoft/packman-schema": "^0.1",
                     "illuminate/contracts": "^12.0|^13.0",
@@ -550,16 +550,16 @@
                         "dev-main": "0.1.x-dev"
                     }
                 },
-                "version": "0.1.2",
+                "version": "0.1.3",
                 "source": {
                     "type": "git",
                     "url": "https://github.com/axiomasoft/packman.git",
-                    "reference": "v0.1.2"
+                    "reference": "v0.1.3"
                 },
                 "dist": {
                     "type": "zip",
-                    "url": "https://api.github.com/repos/axiomasoft/packman/zipball/v0.1.2",
-                    "reference": "v0.1.2"
+                    "url": "https://api.github.com/repos/axiomasoft/packman/zipball/v0.1.3",
+                    "reference": "v0.1.3"
                 }
             }
         }

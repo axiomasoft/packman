@@ -154,8 +154,8 @@ class Check:
                 self.packages.setdefault((package["name"], package["version"]), package)
 
     def prepare_catalog(self) -> None:
-        self.archive_owner("packman", self.args.packman_ref, "0.1.2")
-        self.archive_owner("packman", self.args.baseline_packman_ref, "0.1.1")
+        self.archive_owner("packman", self.args.packman_ref, "0.1.3")
+        self.archive_owner("packman", self.args.baseline_packman_ref, "0.1.2")
         for owner, version in SNAPSHOTS.items():
             self.archive_owner(owner, "HEAD", version)
         self.public_dependencies()
@@ -255,23 +255,23 @@ class Check:
         print(f"Receipts and applications: {self.work}", flush=True)
         self.source_governance()
         self.prepare_catalog()
-        minimal = self.app("minimal", [], "0.1.2", minimal=True)
+        minimal = self.app("minimal", [], "0.1.3", minimal=True)
         self.php_check(minimal, "check.php", "minimal-no-db-two-hosts")
-        joint = self.app("joint", JOINT, "0.1.2")
+        joint = self.app("joint", JOINT, "0.1.3")
         self.run([self.php, "artisan", "modules:compile"], joint, "joint-compile")
         self.php_check(joint, "check.php", "joint-no-db-two-hosts")
         database = joint / "database/media.sqlite"
         database.touch()
         self.php_check(joint, "media.php", "joint-corex-media", "seed",
                        extra={"DB_CONNECTION": "sqlite", "DB_DATABASE": str(database)})
-        upgrade = self.app("upgrade", UPGRADE, "0.1.1", baseline=True)
+        upgrade = self.app("upgrade", UPGRADE, "0.1.2", baseline=True)
         database = upgrade / "database/media.sqlite"
         database.touch()
         env = {"DB_CONNECTION": "sqlite", "DB_DATABASE": str(database)}
         before = self.php_check(upgrade, "media.php", "upgrade-baseline-seed", "seed", extra=env)
         manifest = json.loads((upgrade / "composer.json").read_text())
         for name in PACKMAN_RUNTIME:
-            manifest["require"]["axiomasoft/" + name] = "0.1.2"
+            manifest["require"]["axiomasoft/" + name] = "0.1.3"
         manifest["repositories"][0]["url"] = (self.work / "packages.json").as_uri()
         write_json(upgrade / "composer.json", manifest)
         self.run([self.composer, "update", "axiomasoft/packman*", "axiomasoft/vaulter*", "--with-all-dependencies", "--prefer-dist", "--no-progress", "--no-audit"], upgrade, "upgrade-to-candidate", env)
@@ -288,7 +288,7 @@ class Check:
             "Consumer archives are exact development snapshots, not published consumer tags.",
             "The full graph uses local owner archives; this does not by itself verify remote downloads.",
             "SQLite verifies media persistence, not PostgreSQL-only product persistence or physical tenant cloning.",
-            "Upgrade changes Packman 0.1.1 to 0.1.2 and baseline Vaulter to current HEAD in the same application; other consumers stay fixed.",
+            "Upgrade changes Packman 0.1.2 to 0.1.3 and baseline Vaulter to current HEAD in the same application; other consumers stay fixed.",
         ]
         write_json(self.work / "receipt.json", self.receipt)
         print(f"PASS: minimal/no-DB, simultaneous hosts, nine-consumer graph, Corex Media/Vaulter dedup, upgrade old-data read.\n{self.work / 'receipt.json'}", flush=True)
@@ -299,7 +299,7 @@ def main() -> None:
     parser.add_argument("--workspace", type=Path, default=ROOT.parent)
     parser.add_argument("--work-dir", type=Path, help="New directory for retained apps/logs; must not already exist")
     parser.add_argument("--packman-ref", default="HEAD")
-    parser.add_argument("--baseline-packman-ref", default="v0.1.1")
+    parser.add_argument("--baseline-packman-ref", default="v0.1.2")
     parser.add_argument("--baseline-vaulter-ref", default="9c76f96b53430dae697aaf02f0369337e10ceed5")
     parser.add_argument("--php", default="php")
     parser.add_argument("--composer", default="composer")

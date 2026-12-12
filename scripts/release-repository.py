@@ -85,8 +85,8 @@ def repository(root: Path, version: str, tag: str) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", default="0.1.2")
-    parser.add_argument("--tag", default="v0.1.2")
+    parser.add_argument("--version", default="0.1.3")
+    parser.add_argument("--tag", default="v0.1.3")
     parser.add_argument("--output", type=Path, default=ROOT / "resources/distribution/packages.json")
     parser.add_argument("--check", action="store_true", help="fail if the committed feed differs")
     args = parser.parse_args()

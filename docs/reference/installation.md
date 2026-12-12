@@ -1,6 +1,6 @@
 # Install a versioned Packman release
 
-Packman 0.1.2 is distributed through a public, versioned Composer repository in
+Packman 0.1.3 is distributed through a public, versioned Composer repository in
 its existing monorepository. No credentials, workspace checkout or symlinks are
 needed. These packages are not published on Packagist. A VCS repository for the
 monorepository alone cannot discover its nested Composer packages.
@@ -9,23 +9,23 @@ From a PHP 8.4+ application, register the release repository and require the
 packages needed by the selected feature:
 
 ```sh
-composer config repositories.packman composer https://raw.githubusercontent.com/axiomasoft/packman/v0.1.2/resources/distribution/packages.json
-composer require axiomasoft/packman:0.1.2
+composer config repositories.packman composer https://raw.githubusercontent.com/axiomasoft/packman/v0.1.3/resources/distribution/packages.json
+composer require axiomasoft/packman:0.1.3
 ```
 
 For application-scoped plugins in a Laravel application:
 
 ```sh
-composer require axiomasoft/packman-plugins:0.1.2
+composer require axiomasoft/packman-plugins:0.1.3
 ```
 
 Add the other packages only for the capability you use:
 
 ```sh
-composer require axiomasoft/packman-schema:0.1.2
-composer require axiomasoft/packman-modules:0.1.2
-composer require axiomasoft/packman-panels:0.1.2
-composer require axiomasoft/packman-filament:0.1.2
+composer require axiomasoft/packman-schema:0.1.3
+composer require axiomasoft/packman-modules:0.1.3
+composer require axiomasoft/packman-panels:0.1.3
+composer require axiomasoft/packman-filament:0.1.3
 ```
 
 `axiomasoft/packman-testkit` and `axiomasoft/packman-devtools` are development
@@ -43,7 +43,7 @@ own declared dependencies. Each package README states the public entry point:
 [panels](../../packages/panels/README.md), and [Filament](../../packages/filament/README.md).
 
 The feed preserves each package's actual `require`, `conflict`, `suggest` and
-discovery metadata. All eight package versions refer to the same `v0.1.2` tag of
+discovery metadata. All eight package versions refer to the same `v0.1.3` tag of
 `https://github.com/axiomasoft/packman`. Each installed package contains a full
 monorepository archive; Composer autoload, executable and PHPStan include paths
 point into that package's own `packages/<directory>/` subtree. This trades some
@@ -52,14 +52,14 @@ split repositories. Use the public PHP contracts and code-relative resources;
 a downstream assumption that source lives directly under
 `vendor/axiomasoft/packman/src` is incompatible with this distribution layout.
 
-`composer.lock` records the resolved `0.1.2` version, public source URL and tag
+`composer.lock` records the resolved `0.1.3` version, public source URL and tag
 reference. For a source checkout, the resolved commit can also be checked:
 
 ```sh
 composer reinstall axiomasoft/packman --prefer-source
 composer show axiomasoft/packman
 git -C vendor/axiomasoft/packman rev-parse HEAD
-git ls-remote https://github.com/axiomasoft/packman.git 'refs/tags/v0.1.2*'
+git ls-remote https://github.com/axiomasoft/packman.git 'refs/tags/v0.1.3*'
 ```
 
 Compare the checkout SHA with the tag's peeled commit for an annotated tag.
@@ -72,14 +72,14 @@ must record the remote tag commit as well as the Composer version.
 Regenerate and verify release metadata before publishing the tag:
 
 ```sh
-python3 scripts/release-repository.py --version 0.1.2 --tag v0.1.2
-python3 scripts/release-repository.py --version 0.1.2 --tag v0.1.2 --check
+python3 scripts/release-repository.py --version 0.1.3 --tag v0.1.3
+python3 scripts/release-repository.py --version 0.1.3 --tag v0.1.3 --check
 python3 -m unittest discover -s tests/scripts -p 'test_release_repository.py'
 ```
 
 The generated feed refers to its immutable release tag rather than embedding
 its own future commit SHA. Publication order is: finish local verification,
-commit and push `main`, verify remote `main`, publish `v0.1.2`, then install from
+commit and push `main`, verify remote `main`, publish `v0.1.3`, then install from
 the public versioned feed in a clean application. Do not move a published tag.
 For a later release, generate a new version and use its corresponding feed URL.
 Each package manifest records the repository homepage, issue tracker, and security policy.

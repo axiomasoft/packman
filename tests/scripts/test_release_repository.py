@@ -15,18 +15,18 @@ SPEC.loader.exec_module(RELEASE)
 class ReleaseRepositoryTests(unittest.TestCase):
     def test_feed_is_current_and_preserves_actual_dependency_edges(self):
         actual = json.loads((ROOT / "resources/distribution/packages.json").read_text())
-        self.assertEqual(actual, RELEASE.repository(ROOT, "0.1.2", "v0.1.2"))
+        self.assertEqual(actual, RELEASE.repository(ROOT, "0.1.3", "v0.1.3"))
         split = json.loads((ROOT / "split.json").read_text())
         self.assertEqual(len(actual["packages"]), len(split))
         for prefix, target in split.items():
             manifest = json.loads((ROOT / prefix / "composer.json").read_text())
-            package = actual["packages"][target["name"]]["0.1.2"]
+            package = actual["packages"][target["name"]]["0.1.3"]
             self.assertEqual(package["require"], manifest["require"])
             self.assertEqual(package.get("conflict"), manifest.get("conflict"))
             self.assertEqual(package.get("suggest"), manifest.get("suggest"))
             self.assertEqual(package.get("extra", {}).get("laravel"), manifest.get("extra", {}).get("laravel"))
-            self.assertEqual(package["source"]["reference"], "v0.1.2")
-            self.assertEqual(package["dist"]["url"], "https://api.github.com/repos/axiomasoft/packman/zipball/v0.1.2")
+            self.assertEqual(package["source"]["reference"], "v0.1.3")
+            self.assertEqual(package["dist"]["url"], "https://api.github.com/repos/axiomasoft/packman/zipball/v0.1.3")
             for paths in package["autoload"]["psr-4"].values():
                 for path in paths if isinstance(paths, list) else [paths]:
                     self.assertTrue((ROOT / path).is_dir(), path)
@@ -49,7 +49,7 @@ class ReleaseRepositoryTests(unittest.TestCase):
             "extra": {"phpstan": {"includes": ["extension.neon"]}},
         }
         original = json.loads(json.dumps(manifest))
-        result = RELEASE.release_package(manifest, "packages/example", "0.1.2", "v0.1.2")
+        result = RELEASE.release_package(manifest, "packages/example", "0.1.3", "v0.1.3")
         self.assertEqual(manifest, original)
         self.assertEqual(result["autoload"]["psr-4"]["Example\\"],
                          ["packages/example/src/", "packages/example/generated/"])
@@ -59,7 +59,7 @@ class ReleaseRepositoryTests(unittest.TestCase):
         self.assertEqual(result["extra"]["phpstan"]["includes"], ["packages/example/extension.neon"])
 
     def test_rejects_unrelated_tags_and_package_paths_outside_owner(self):
-        for version, tag in (("0.1.2", "v0.1.3"), ("dev-main", "dev-main")):
+        for version, tag in (("0.1.3", "v0.1.4"), ("dev-main", "dev-main")):
             with self.assertRaises(ValueError):
                 RELEASE.repository(ROOT, version, tag)
         with self.assertRaises(ValueError):
