@@ -94,6 +94,17 @@ it('admits through graceful child scope role witness and enforces tenant & entry
         ->and($witnessed?->scopedWitness)->toBeTrue()
         ->and($witnessed?->isGlobal())->toBeTrue();
 
+    $live = new class implements ContextScopeInterface
+    {
+        private int $reads = 0;
+
+        public function id(): string
+        {
+            return ++$this->reads === 1 ? 'tenant-1' : 'tenant-2';
+        }
+    };
+    expect($admission->admit($panelWithScopes, $user, $live))->toBeNull();
+
     $gate->entryAllowed = false;
     expect($admission->admit($panel, $user, new ScopeRef('tenant-1')))->toBeNull();
 
@@ -222,3 +233,8 @@ it('clamps bounds in PanelFormProjection and detects editVersion race conflicts'
     $policies->simulateRace = true;
     expect(fn () => $projector->project($panel, $tenant, 'read'))->toThrow(PolicyConflictException::class);
 });
+
+it('uses one tenant policy for headless and Filament admission', function (string $key, bool $required): void {
+    expect(TenantMode::Required->accepts($key))->toBe($required)
+        ->and(TenantMode::None->accepts($key))->toBe($key !== '');
+})->with([['', false], ['global', false], ['system', false], ['org:global', true], ['0', true], ['007', true]]);

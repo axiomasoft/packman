@@ -12,6 +12,8 @@ use UnitEnum;
 
 /**
  * Host authorization adapter evaluated by `PanelAdmission` to admit subjects into a panel shell.
+ * Gate calls receive one immutable scope for the admission. A ScopeRef retains its attributes.
+ * Other implementations contribute only the ID guaranteed by ContextScopeInterface.
  */
 #[Spi(kind: SpiKind::Implement, since: '1.0')]
 interface PanelAdmissionGate

@@ -5,7 +5,11 @@ declare(strict_types=1);
 use AzGuard\Tenancy\PackmanTenantResolver as Authorization;
 use Chatom\Spaces\PackmanTenantContext;
 use Illuminate\Http\Request;
+use Packman\Context\Contracts\ContextResolverInterface;
+use Packman\Context\Contracts\ContextScopeInterface;
+use Packman\Context\Data\ScopeRef;
 use Packman\Context\Exceptions\ScopeUnavailableException;
+use Packman\Panels\Enums\Admission\TenantMode;
 use PackmanEcosystemFixture\HostResolver;
 use Tenant\Composition\CompositionBuilder;
 use Tenant\Data\Context\IsolationIdentity;
@@ -54,13 +58,51 @@ $runtime->run($select('007'), $purpose, static function () use ($runtime, $selec
 });
 $runtime->run(Selection::central($profile), $purpose, static fn () => $verify(null));
 
-foreach ([$chat->current(...), $storage->current(...), static fn () => $auth->resolve($request)] as $read) {
-    try {
-        $read();
+$assertUnavailable = static function (Closure ...$readers): void {
+    foreach ($readers as $read) {
+        try {
+            $read();
 
-        throw new RuntimeException('A consumer accepted a missing frame');
-    } catch (ScopeUnavailableException) {
-        // Only an explicit central selection may produce central access.
+            throw new RuntimeException('An unavailable host was treated as central');
+        } catch (ScopeUnavailableException) {
+            // Only an explicit central selection may produce central access.
+        }
+    }
+};
+$assertUnavailable($chat->current(...), $storage->current(...), static fn () => $auth->resolve($request));
+
+// An independent host may use either central key, or return no scope at all.
+$host = new class implements ContextResolverInterface
+{
+    public ?ContextScopeInterface $scope = null;
+
+    public function current(): ?ContextScopeInterface
+    {
+        return $this->scope;
+    }
+};
+$authorization = new Authorization($host, tenantType: 'org');
+$messaging = new PackmanTenantContext($host);
+$files = new Storage($host);
+foreach (['global', 'system', '0', '007', 'org:global'] as $key) {
+    $host->scope = new ScopeRef($key);
+    $active = TenantMode::Required->accepts($key);
+    $id = $active ? $key : null;
+
+    if ($authorization->current()->key() !== ($active ? 'org:'.$key : 'global')
+        || $messaging->current()?->value !== $id || $files->current() !== $id) {
+        throw new RuntimeException('Consumers disagree about the host key '.$key);
     }
 }
+$host->scope = null;
+$assertUnavailable($authorization->current(...), $messaging->current(...), $files->current(...));
+$host->scope = new class implements ContextScopeInterface
+{
+    public function id(): string
+    {
+        return '';
+    }
+};
+$assertUnavailable($authorization->current(...), $messaging->current(...), $files->current(...));
+
 echo "Tenant scope projections passed.\n";

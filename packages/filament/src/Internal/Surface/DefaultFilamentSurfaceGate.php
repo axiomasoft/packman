@@ -360,9 +360,12 @@ final readonly class DefaultFilamentSurfaceGate implements FilamentSurfaceGate
 
         $scope = $this->resolveScope();
 
-        $id = $scope?->id();
+        if ($scope === null) {
+            return false;
+        }
+        $id = $scope->id();
 
-        if ($scope === null || $id === '' || ($panel->tenantMode() === TenantMode::Required && in_array($id, ['global', 'system'], true))) {
+        if (! self::acceptsTenant($panel->tenantMode(), $id)) {
             return false;
         }
 
@@ -374,6 +377,16 @@ final readonly class DefaultFilamentSurfaceGate implements FilamentSurfaceGate
             && $admitted->scopeId === null
             && $admitted->tenant->id() === $id
             && $this->resolveScope()?->id() === $id;
+    }
+
+    private static function acceptsTenant(TenantMode $mode, string $id): bool
+    {
+        // Filament also supports installed packman-panels 0.1.x releases predating accepts().
+        if (method_exists($mode, 'accepts')) {
+            return $mode->accepts($id);
+        }
+
+        return $id !== '' && ($mode === TenantMode::None || ! in_array($id, ['global', 'system'], true));
     }
 
     private function resolveScope(): ?ContextScopeInterface

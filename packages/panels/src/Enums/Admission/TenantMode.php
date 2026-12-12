@@ -14,4 +14,9 @@ enum TenantMode: string
 {
     case None = 'none';
     case Required = 'required';
+
+    public function accepts(string $id): bool
+    {
+        return $id !== '' && ($this === self::None || ! in_array($id, ['global', 'system'], true));
+    }
 }

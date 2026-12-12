@@ -7,12 +7,12 @@ namespace Packman\Panels\Internal\Admission;
 use Override;
 use Packman\Attributes\Internal;
 use Packman\Context\Contracts\ContextScopeInterface;
+use Packman\Context\Data\ScopeRef;
 use Packman\Panels\Builder\Panel;
 use Packman\Panels\Contracts\Admission\PanelAdmissionGate;
 use Packman\Panels\Contracts\Admission\PanelAdmitter;
 use Packman\Panels\Data\Admission\AdmissionResult;
 use Packman\Panels\Enums\Admission\AssignmentScopeMode;
-use Packman\Panels\Enums\Admission\TenantMode;
 
 /**
  * Evaluates entry admission into a panel shell, including tenant requirement, role holding,
@@ -38,13 +38,17 @@ final readonly class PanelAdmission implements PanelAdmitter
 
         $tenantId = $tenant->id();
 
-        if ($tenantId === '' || ($panel->tenantMode() === TenantMode::Required && in_array($tenantId, ['global', 'system'], true))) {
+        if (! $panel->tenantMode()->accepts($tenantId)) {
             return null;
         }
 
         if ($panel->scopeMode() === AssignmentScopeMode::Required && ($scopeType === null || $scopeType === '' || $scopeId === null || $scopeId === '')) {
             return null;
         }
+
+        // A host can supply a live scope. All gate calls must see the same key.
+        $source = $tenant;
+        $tenant = $source instanceof ScopeRef ? $source : new ScopeRef($tenantId);
 
         if (! $this->gate->isMember($panel, $subject, $tenant, $scopeType, $scopeId)) {
             return null;
@@ -63,6 +67,10 @@ final readonly class PanelAdmission implements PanelAdmitter
         $entry = $panel->entry();
 
         if ($entry !== null && ! $this->gate->allowsEntry($panel, $subject, $tenant, $entry, $scopeType, $scopeId)) {
+            return null;
+        }
+
+        if ($source->id() !== $tenantId) {
             return null;
         }
 
