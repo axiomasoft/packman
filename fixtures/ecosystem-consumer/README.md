@@ -1,6 +1,12 @@
 # Local ecosystem compatibility check
 
-From the Packman checkout, run:
+For a fast source check of Tenant, AzGuard, Chatom and Vaulter, run
+`php fixtures/ecosystem-consumer/tenant.php` in Packman with its development
+dependencies and PHP intl installed. Pass a workspace path as the first argument
+for separate worktrees. It exercises nested and central frames and verifies that
+each adapter refuses a missing frame. It reads local source including pending changes.
+
+Run the full installed-package check from the Packman checkout.
 
 ```sh
 ./bin/php84 python3 scripts/verify-ecosystem.py

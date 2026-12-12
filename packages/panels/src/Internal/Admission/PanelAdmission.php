@@ -36,9 +36,9 @@ final readonly class PanelAdmission implements PanelAdmitter
             return null;
         }
 
-        $isGlobalTenant = $tenant->id() === 'global' || $tenant->id() === 'system';
+        $tenantId = $tenant->id();
 
-        if ($isGlobalTenant && $panel->tenantMode() === TenantMode::Required) {
+        if ($tenantId === '' || ($panel->tenantMode() === TenantMode::Required && in_array($tenantId, ['global', 'system'], true))) {
             return null;
         }
 

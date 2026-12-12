@@ -4,6 +4,8 @@ All notable changes to `axiomasoft/packman-monorepo` will be documented in this 
 
 ## Unreleased
 
+- Filament checks admission against the same current tenant before and after the callback. A configured resolver returning null or throwing ScopeUnavailableException now denies admission. Return an explicit global scope for central access. Hosts without a resolver retain the global default.
+
 - Keep application bindings and combine tagged module and panel admission policies. New module activations require an explicit policy. Existing activations remain readable. Hosts using the previous permissive default must register a `ModuleActivationGate` implementation before enabling another module.
 - Keep automatic schema discovery enabled by default. Hosts orchestrating their own migrations can opt out with `auto_load_migrations=false`.
 - Respect pattern-based configuration maps while generating the schema of a package.

@@ -12,24 +12,11 @@ use Illuminate\Support\ServiceProvider;
 use LogicException;
 use Tenant\Contracts\Context\ContextResolver;
 use Tenant\Data\Context\ContextState;
-use Tenant\Data\Context\FacetBindings;
-use Tenant\Data\Context\IsolationContext;
 use Tenant\Data\Context\IsolationIdentity;
-use Tenant\Data\Context\Purpose;
-use Tenant\Data\Context\ResolvedIsolation;
 use Tenant\Data\Context\Selection;
-use Tenant\Data\Verification\BindingExpectation;
+use Tenant\Enums\ContextKind;
 
-final class HostResolver implements ContextResolver
-{
-    public function resolve(Selection $selection, Purpose $purpose): ResolvedIsolation
-    {
-        return new ResolvedIsolation(
-            ContextState::active(new IsolationContext('single', $selection->identity, $selection->expectedProfile, new BindingExpectation($selection->identity->id, '1', '1'))),
-            new FacetBindings([]),
-        );
-    }
-}
+require_once __DIR__.'/HostResolver.php';
 
 final class DemoAccounts implements AccountIsolationMapper
 {
@@ -44,7 +31,7 @@ final class DemoAccounts implements AccountIsolationMapper
 
     public function context(ContextState $state): ?TenantContext
     {
-        if ($state->kind !== 'active') {
+        if ($state->kind !== ContextKind::Active) {
             return null;
         }
         $id = $state->context->identity->id;

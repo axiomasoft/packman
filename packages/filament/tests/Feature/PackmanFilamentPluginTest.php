@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Gate;
 use Packman\Context\Contracts\ContextResolverInterface;
 use Packman\Context\Contracts\ContextScopeInterface;
 use Packman\Context\Data\ScopeRef;
+use Packman\Context\Exceptions\ScopeUnavailableException;
 use Packman\Filament\Contracts\FilamentSurfaceGate;
 use Packman\Filament\Exceptions\Binding\InvalidBindingStateException;
 use Packman\Filament\Internal\Configuration\FilamentOptions;
@@ -157,7 +158,7 @@ class TenantRequiredGuardPanelProvider extends PanelProvider
     }
 }
 
-it('passes active ContextResolverInterface scope to PanelAdmitter for TenantMode::Required panels and falls back to global when absent', function (): void {
+it('passes active ContextResolverInterface scope to PanelAdmitter for TenantMode::Required panels and denies an absent scope', function (): void {
     $observedScopes = [];
     $gate = new class($observedScopes) implements PanelAdmissionGate
     {
@@ -316,9 +317,15 @@ it('fails closed when guardPanel enforces admission without PanelAdmissionGate o
 
             public bool $witness = false;
 
+            public ?AdmissionResult $replacement = null;
+
+            public ?Closure $duringAdmission = null;
+
             public function admit(Panel $panel, object $subject, ContextScopeInterface $tenant, ?string $scopeType = null, ?string $scopeId = null): ?AdmissionResult
             {
-                return $this->allow ? new AdmissionResult($tenant, $scopeType, $scopeId, $this->witness) : null;
+                $this->duringAdmission?->__invoke();
+
+                return $this->replacement ?? ($this->allow ? new AdmissionResult($tenant, $scopeType, $scopeId, $this->witness) : null);
             }
         };
         app()->instance(PanelAdmitter::class, $admitter);
@@ -326,10 +333,16 @@ it('fails closed when guardPanel enforces admission without PanelAdmissionGate o
 
         $resolver = new class(new ScopeRef('tenant-99')) implements ContextResolverInterface
         {
+            public bool $unavailable = false;
+
             public function __construct(public ?ContextScopeInterface $scope) {}
 
             public function current(): ?ContextScopeInterface
             {
+                if ($this->unavailable) {
+                    throw new ScopeUnavailableException;
+                }
+
                 return $this->scope;
             }
         };
@@ -337,6 +350,19 @@ it('fails closed when guardPanel enforces admission without PanelAdmissionGate o
 
         $this->activatePanel($tenantPanel);
         expect(FilamentTestOrderResource::canViewAny())->toBeTrue();
+
+        $admitter->duringAdmission = static function () use ($resolver): void {
+            $resolver->scope = new ScopeRef('other');
+        };
+        expect(FilamentTestOrderResource::canViewAny())->toBeFalse();
+        $admitter->duringAdmission = null;
+        $resolver->scope = new ScopeRef('tenant-99');
+
+        $admitter->replacement = new AdmissionResult(new ScopeRef('other'));
+        expect(FilamentTestOrderResource::canViewAny())->toBeFalse();
+        $admitter->replacement = new AdmissionResult(new ScopeRef('tenant-99'), 'team', '7');
+        expect(FilamentTestOrderResource::canViewAny())->toBeFalse();
+        $admitter->replacement = null;
 
         $admitter->witness = true;
         app()->forgetInstance(FilamentSurfaceGate::class);
@@ -348,6 +374,11 @@ it('fails closed when guardPanel enforces admission without PanelAdmissionGate o
         $resolver->scope = new ScopeRef('global');
         expect(FilamentTestOrderResource::canViewAny())->toBeFalse();
 
+        $this->activatePanel($subjectPanel);
+        expect(FilamentTestOrderResource::canViewAny())->toBeTrue();
+        $resolver->unavailable = true;
+        expect(FilamentTestOrderResource::canViewAny())->toBeFalse();
+        $resolver->unavailable = false;
         $resolver->scope = null;
         expect(FilamentTestOrderResource::canViewAny())->toBeFalse();
     } finally {

@@ -360,16 +360,23 @@ final readonly class DefaultFilamentSurfaceGate implements FilamentSurfaceGate
 
         $scope = $this->resolveScope();
 
-        if ($panel->tenantMode() === TenantMode::Required && in_array($scope->id(), ['global', 'system', ''], true)) {
+        $id = $scope?->id();
+
+        if ($scope === null || $id === '' || ($panel->tenantMode() === TenantMode::Required && in_array($id, ['global', 'system'], true))) {
             return false;
         }
 
         $admitted = $this->admission->admit($panel, $user, $scope);
 
-        return $admitted !== null && ! $admitted->scopedWitness;
+        return $admitted !== null
+            && ! $admitted->scopedWitness
+            && $admitted->scopeType === null
+            && $admitted->scopeId === null
+            && $admitted->tenant->id() === $id
+            && $this->resolveScope()?->id() === $id;
     }
 
-    private function resolveScope(): ContextScopeInterface
+    private function resolveScope(): ?ContextScopeInterface
     {
         $resolver = $this->context;
 
@@ -382,9 +389,9 @@ final readonly class DefaultFilamentSurfaceGate implements FilamentSurfaceGate
         }
 
         try {
-            return $resolver->current() ?? new ScopeRef('global');
+            return $resolver->current();
         } catch (ScopeUnavailableException) {
-            return new ScopeRef('global');
+            return null;
         }
     }
 
