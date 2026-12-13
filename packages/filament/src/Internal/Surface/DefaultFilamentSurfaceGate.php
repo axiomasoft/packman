@@ -65,10 +65,11 @@ final readonly class DefaultFilamentSurfaceGate implements FilamentSurfaceGate
         $context = FilamentContext::current();
 
         if ($context === null || $context->excludes('resources', $resource)) {
-            return self::fallbackResponse($resource, $action, $record);
+            return $this->fallbackResponse($resource, $action, $record, enforced: false);
         }
 
         $ability = FilamentContext::ability($action);
+        $user = null;
 
         if ($plugin->isEnforced()) {
             $user = Filament::auth()->user();
@@ -93,7 +94,7 @@ final readonly class DefaultFilamentSurfaceGate implements FilamentSurfaceGate
         $key = $context->resourceKey($resource, $action);
 
         if ($this->gate->has($key)) {
-            $user = Filament::auth()->user();
+            $user ??= Filament::auth()->user();
 
             if ($user === null) {
                 return self::refused(FilamentErrorCode::AuthorizationDenied);
@@ -102,7 +103,37 @@ final readonly class DefaultFilamentSurfaceGate implements FilamentSurfaceGate
             return $this->gate->forUser($user)->inspect($key, $record !== null ? [$record] : []);
         }
 
-        return self::fallbackResponse($resource, $action, $record);
+        return $this->fallbackResponse($resource, $action, $record, enforced: $plugin->isEnforced(), user: $user);
+    }
+
+    public function checkGuardPanel(FilamentPanelPlugin $plugin, string $ability, object $user): bool
+    {
+        return $this->guardPanelAllows($plugin, $ability, $user);
+    }
+
+    /**
+     * Authorizes a record freshly read from the write PDO after panel-level admission has already been verified.
+     *
+     * @param  class-string<FilamentResource>  $resource
+     */
+    public function authorizeFreshRecord(
+        string $resource,
+        string|UnitEnum $action,
+        Model $record,
+        FilamentContext $context,
+        object $user,
+    ): Response {
+        if (! is_a($record, $resource::getModel(), true) || $record->getKey() === null) {
+            return self::refused(FilamentErrorCode::AuthorizationDenied);
+        }
+
+        $key = $context->resourceKey($resource, $action);
+
+        if ($this->gate->has($key)) {
+            return $this->gate->forUser($user)->inspect($key, [$record]);
+        }
+
+        return $this->fallbackResponse($resource, $action, $record, enforced: $context->plugin->isEnforced(), user: $user);
     }
 
     /**
@@ -225,9 +256,14 @@ final readonly class DefaultFilamentSurfaceGate implements FilamentSurfaceGate
 
         $viewAnyKey = $context->resourceKey($resource, 'view_any');
 
-        if (in_array('view_any', $plugin->getAbilities(), true)
-            && (! $this->gate->has($viewAnyKey) || $this->gate->forUser($user)->denies($viewAnyKey))) {
-            return $query->whereKey([]);
+        if (in_array('view_any', $plugin->getAbilities(), true)) {
+            $allowed = $this->gate->has($viewAnyKey)
+                ? $this->gate->forUser($user)->allows($viewAnyKey)
+                : $this->authorizeResource($resource, 'view_any', null, $plugin)->allowed();
+
+            if (! $allowed) {
+                return $query->whereKey([]);
+            }
         }
 
         $viewKey = $context->resourceKey($resource, 'view');
@@ -270,9 +306,9 @@ final readonly class DefaultFilamentSurfaceGate implements FilamentSurfaceGate
             return false;
         }
 
-        $method = str_contains($ability, '-') ? Str::camel($ability) : $ability;
+        $camel = (str_contains($ability, '-') || str_contains($ability, '_')) ? Str::camel($ability) : $ability;
 
-        return method_exists($policy, $method) ? null : false;
+        return method_exists($policy, $ability) || method_exists($policy, $camel) ? null : false;
     }
 
     /**
@@ -334,6 +370,7 @@ final readonly class DefaultFilamentSurfaceGate implements FilamentSurfaceGate
             return false;
         }
 
+        $requiresAdmission = $panel->subjectModels() !== [] || $panel->tenantMode() === TenantMode::Required;
         $entryPermission = $panel->entry();
 
         if ($entryPermission !== null) {
@@ -347,8 +384,6 @@ final readonly class DefaultFilamentSurfaceGate implements FilamentSurfaceGate
                 return false;
             }
         }
-
-        $requiresAdmission = $panel->subjectModels() !== [] || $panel->tenantMode() === TenantMode::Required;
 
         if (! $requiresAdmission) {
             return true;
@@ -393,7 +428,9 @@ final readonly class DefaultFilamentSurfaceGate implements FilamentSurfaceGate
             return $mode->accepts($id);
         }
 
-        return $id !== '' && ($mode === TenantMode::None || ! in_array($id, ['global', 'system'], true));
+        $normalized = strtolower(trim($id));
+
+        return $normalized !== '' && ($mode === TenantMode::None || ! in_array($normalized, ['global', 'system'], true));
     }
 
     private function resolveScope(): ?ContextScopeInterface
@@ -418,13 +455,88 @@ final readonly class DefaultFilamentSurfaceGate implements FilamentSurfaceGate
     /**
      * @param  class-string<FilamentResource>  $resource
      */
-    private static function fallbackResponse(string $resource, string|UnitEnum $action, ?Model $record): Response
-    {
-        if ($resource::shouldSkipAuthorization()) {
+    private function fallbackResponse(
+        string $resource,
+        string|UnitEnum $action,
+        ?Model $record,
+        bool $enforced,
+        ?object $user = null,
+    ): Response {
+        if (! $enforced && $resource::shouldSkipAuthorization()) {
             return Response::allow();
         }
 
-        return get_authorization_response($action, $record ?? $resource::getModel(), $resource::shouldCheckPolicyExistence());
+        $target = $record ?? $resource::getModel();
+        $actionName = self::actionName($action);
+        $policy = $this->gate->getPolicyFor($target);
+        $policyMethod = is_object($policy) ? self::resolvePolicyMethod($policy, $actionName) : null;
+
+        if (! $enforced) {
+            return get_authorization_response($policyMethod ?? $action, $target, $resource::shouldCheckPolicyExistence());
+        }
+
+        $user ??= Filament::auth()->user();
+
+        if ($user === null) {
+            return self::refused(FilamentErrorCode::AuthorizationDenied);
+        }
+
+        if ($policyMethod !== null) {
+            return $this->gate->forUser($user)->inspect($policyMethod, [$target]);
+        }
+
+        if (! $resource::shouldCheckPolicyExistence()) {
+            $ability = $this->resolveGateAbility($actionName);
+
+            if ($ability !== null) {
+                return $this->gate->forUser($user)->inspect($ability, [$target]);
+            }
+        }
+
+        return self::refused(FilamentErrorCode::AuthorizationDenied);
+    }
+
+    private function resolveGateAbility(string $actionName): ?string
+    {
+        if ($this->gate->has($actionName)) {
+            return $actionName;
+        }
+
+        if (str_contains($actionName, '_') || str_contains($actionName, '-')) {
+            $camel = Str::camel($actionName);
+
+            if ($this->gate->has($camel)) {
+                return $camel;
+            }
+        }
+
+        return null;
+    }
+
+    private static function actionName(string|UnitEnum $action): string
+    {
+        return match (true) {
+            $action instanceof BackedEnum => (string) $action->value,
+            $action instanceof UnitEnum => $action->name,
+            default => $action,
+        };
+    }
+
+    private static function resolvePolicyMethod(object $policy, string $actionName): ?string
+    {
+        if (method_exists($policy, $actionName)) {
+            return $actionName;
+        }
+
+        if (str_contains($actionName, '_') || str_contains($actionName, '-')) {
+            $camel = Str::camel($actionName);
+
+            if (method_exists($policy, $camel)) {
+                return $camel;
+            }
+        }
+
+        return null;
     }
 
     /**

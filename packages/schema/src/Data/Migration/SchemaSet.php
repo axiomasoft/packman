@@ -33,8 +33,8 @@ final readonly class SchemaSet
         public ?string $connection = null,
         public array $prerequisiteSets = [],
     ) {
-        if (preg_match('/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/', $package) !== 1 || $path === '' || ! self::absolutePath($path) || $connection === ''
-            || preg_match('/^[a-z0-9-]+$/', $name) !== 1 || $version < 1 || ! in_array('pgsql', $drivers, true)
+        if (preg_match('/\A[a-z0-9_.-]+\/[a-z0-9_.-]+\z/', $package) !== 1 || $path === '' || ! self::absolutePath($path) || $connection === ''
+            || preg_match('/\A[a-z0-9-]+\z/', $name) !== 1 || $version < 1 || ! in_array('pgsql', $drivers, true)
             || ($scope === SchemaScope::Dedicated) !== ($connection !== null)) {
             throw SchemaSetException::invalidSet($package.':'.$name);
         }
@@ -54,6 +54,6 @@ final readonly class SchemaSet
     private static function absolutePath(string $path): bool
     {
         return str_starts_with($path, '/') || str_starts_with($path, '\\\\')
-            || preg_match('~^[a-zA-Z]:[\\\\/]~', $path) === 1;
+            || preg_match('~\A[a-zA-Z]:[\\\\/]~', $path) === 1;
     }
 }

@@ -123,6 +123,7 @@ it('refuses editable table columns, raw column action closures, and forged bulk 
     expect(FilamentTestOrder::query()->whereKey(1)->value('number'))->toBe('ORD-1');
 
     // Custom bulk action: forged key '2' (filtered out by modifyEloquentQuery) or missing key '999' must abort 403.
+    grantAbilities(['orders.purge_any', 'orders.purge']);
     FilamentTestState::$toolbarActions = [
         BulkAction::make('purge')->action(static function (FilamentTestListOrders $livewire): void {
             FilamentTestOrder::query()->whereKey($livewire->selectedTableRecords)->delete();

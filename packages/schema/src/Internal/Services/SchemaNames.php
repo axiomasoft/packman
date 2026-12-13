@@ -15,13 +15,13 @@ final class SchemaNames
 {
     public const int MAX_IDENTIFIER = 63;
 
-    public const string STEP_ID = '/^(\d{4}_\d{2}_\d{2}_\d{6})_([a-z][a-z0-9_]{0,63})$/';
+    public const string STEP_ID = '/\A(\d{4}_\d{2}_\d{2}_\d{6})_([a-z][a-z0-9_]{0,63})\z/';
 
     public const string COMPONENT_ID = '/^[a-z][a-z0-9_]{0,23}$/';
 
     public const string LOGICAL_TABLE = '/^[a-z][a-z0-9_]{0,39}$/';
 
-    public const string IDENTIFIER = '/^[A-Za-z_][A-Za-z0-9_]*$/';
+    public const string IDENTIFIER = '/\A[A-Za-z_][A-Za-z0-9_]*\z/';
 
     /**
      * Name of an index, constraint, function or trigger of a table: "{databaseTable}_{suffix}", or, when longer than

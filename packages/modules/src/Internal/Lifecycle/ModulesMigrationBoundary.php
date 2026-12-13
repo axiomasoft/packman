@@ -49,6 +49,7 @@ final readonly class ModulesMigrationBoundary implements ModuleMigrationBoundary
                     recordsTable: $recordsTable,
                 ),
                 events: $events,
+                recordsTable: $recordsTable,
             );
 
             $error = $claims->run(

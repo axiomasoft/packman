@@ -64,7 +64,7 @@ final class SchemaFingerprint
         $own = "{$prefix}schema_state";
 
         if (in_array($own, $names, true)) {
-            $stored = self::stored($connection, $own);
+            $stored = self::stored($connection, $own, $configPath, $prefix, strict: true);
 
             if ($stored !== null && ! self::belongsTo($stored, $owner, $ownsLegacy, $connection, $prefix, true)) {
                 throw new InvalidConfiguration(["{$configPath}: the schema under prefix '{$prefix}' belongs to another package"]);
@@ -75,7 +75,7 @@ final class SchemaFingerprint
         }
 
         foreach ($names as $name) {
-            $stored = self::stored($connection, $name);
+            $stored = self::stored($connection, $name, $configPath, $prefix, strict: false);
 
             // Only a Packman state table records its own prefix; anything else is a host table with a similar name.
             $storedPrefix = $stored['prefix'] ?? null;
@@ -129,10 +129,36 @@ final class SchemaFingerprint
                 "{$configPath}: the schema under prefix '{$prefix}' was installed with an unknown id strategy",
             ]);
         }
+
+        if (($stored['schema_version'] ?? null) !== self::SCHEMA_VERSION) {
+            throw new InvalidConfiguration([
+                "{$configPath}: the schema under prefix '{$prefix}' has an incompatible schema version",
+            ]);
+        }
+
+        if (array_key_exists('hash', $stored)) {
+            $identity = [
+                'prefix' => $storedPrefix,
+                'id_strategy' => $stored['id_strategy'],
+                'schema_version' => $stored['schema_version'],
+            ];
+
+            if (array_key_exists('owner', $stored)) {
+                $identity['owner'] = $stored['owner'];
+            }
+
+            $storedHash = $stored['hash'];
+
+            if (! is_string($storedHash) || ! hash_equals(Fingerprint::of($identity), $storedHash)) {
+                throw new InvalidConfiguration([
+                    "{$configPath}: the install fingerprint hash under prefix '{$prefix}' is invalid",
+                ]);
+            }
+        }
     }
 
     /** @return array<array-key, mixed>|null */
-    private static function stored(ConnectionInterface $connection, string $table): ?array
+    private static function stored(ConnectionInterface $connection, string $table, string $configPath, string $prefix, bool $strict): ?array
     {
         $row = $connection->selectOne(
             sprintf('select value::text as value from "%s" where key::text = ?', $table),
@@ -146,7 +172,17 @@ final class SchemaFingerprint
 
         $value = json_decode(self::string($row, 'value'), true);
 
-        return is_array($value) ? $value : null;
+        if (! is_array($value) || json_last_error() !== JSON_ERROR_NONE) {
+            if ($strict) {
+                throw new InvalidConfiguration([
+                    "{$configPath}: the install fingerprint under prefix '{$prefix}' is corrupt",
+                ]);
+            }
+
+            return null;
+        }
+
+        return $value;
     }
 
     private static function string(mixed $row, string $column): string

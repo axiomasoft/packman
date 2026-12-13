@@ -235,7 +235,7 @@ final readonly class JournalingConfigReader implements ConfigReader
 
         $out = [];
         foreach ($value as $i => $item) {
-            if (! $this->isIntLike($item) || (int) $item < $min || (int) $item > $max) {
+            if (! $this->isIntLike($item) || (is_string($item) && ! self::intStringRoundTrips($item, (int) $item)) || (int) $item < $min || (int) $item > $max) {
                 return $this->wrong($key, "item {$i} must be an integer between {$min} and {$max}", $item, $default, $key.'.'.$i);
             }
             $out[] = (int) $item;
@@ -287,7 +287,7 @@ final readonly class JournalingConfigReader implements ConfigReader
                 return $this->wrong($key, "key {$mapKey} must be one of [".implode(', ', $allowedKeys).']', $mapKey, $default, $key.'.'.$mapKey);
             }
 
-            if (! $this->isIntLike($item) || (int) $item < $min || (int) $item > $max) {
+            if (! $this->isIntLike($item) || (is_string($item) && ! self::intStringRoundTrips($item, (int) $item)) || (int) $item < $min || (int) $item > $max) {
                 return $this->wrong($key, "item {$mapKey} must be an integer between {$min} and {$max}", $item, $default, $key.'.'.$mapKey);
             }
             $out[(string) $mapKey] = (int) $item;
@@ -504,7 +504,7 @@ final readonly class JournalingConfigReader implements ConfigReader
     /** @phpstan-assert-if-true int|numeric-string $value */
     private function isIntLike(mixed $value): bool
     {
-        return is_int($value) || (is_string($value) && preg_match('/^-?\d+$/', $value) === 1);
+        return is_int($value) || (is_string($value) && preg_match('/\A-?\d+\z/', $value) === 1);
     }
 
     /**

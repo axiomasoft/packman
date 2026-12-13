@@ -122,7 +122,13 @@ final readonly class SectionCompiler
             return;
         }
 
-        if (! is_array($node) || array_is_list($node)) {
+        if (! is_array($node) || $node === []) {
+            return;
+        }
+
+        if (array_is_list($node)) {
+            $journal->problem($path, 'must be a map, got a list');
+
             return;
         }
 

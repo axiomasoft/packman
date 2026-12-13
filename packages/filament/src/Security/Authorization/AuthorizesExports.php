@@ -7,9 +7,12 @@ namespace Packman\Filament\Security\Authorization;
 use Filament\Actions\ExportAction;
 use Filament\Actions\ExportBulkAction;
 use Filament\Facades\Filament;
+use Filament\Resources\Pages\Page as ResourcePage;
 use Filament\Tables\Contracts\HasTable;
 use Illuminate\Database\Eloquent\Model;
 use Packman\Attributes\Internal;
+use Packman\Filament\Contracts\FilamentSurfaceGate;
+use Packman\Filament\Internal\Surface\DefaultFilamentSurfaceGate;
 use Packman\Filament\Internal\Surface\FilamentContext;
 use Throwable;
 
@@ -31,13 +34,21 @@ final class AuthorizesExports
             return;
         }
 
-        $resource = FilamentContext::resourceOf($action->getLivewire());
+        $livewire = $action->getLivewire();
+        $resource = FilamentContext::resourceOf($livewire);
 
         if ($resource === null) {
+            if ($livewire instanceof ResourcePage && $context->excludes('resources', $livewire::getResource())) {
+                return;
+            }
+
             abort(403);
         }
 
-        $livewire = $action->getLivewire();
+        if ($context->excludes('resources', $resource)) {
+            return;
+        }
+
         $authorized = false;
 
         try {
@@ -56,6 +67,12 @@ final class AuthorizesExports
 
             if ($fresh instanceof Model && $livewire instanceof HasTable) {
                 Filament::auth()->setUser($fresh);
+                $surfaceGate = self::surfaceGate();
+
+                if ($surfaceGate instanceof DefaultFilamentSurfaceGate && ! $surfaceGate->checkGuardPanel($context->plugin, 'view', $fresh)) {
+                    abort(403);
+                }
+
                 $query = $action instanceof ExportBulkAction
                     ? $livewire->getSelectedTableRecordsQuery()
                     : $livewire->getTableQueryForExport();
@@ -64,9 +81,58 @@ final class AuthorizesExports
                 if ($query->getModel()::class === $resource::getModel()) {
                     $authorized = true;
 
-                    (clone $query)->chunkById(100, static function ($records) use ($resource, &$authorized): bool {
+                    (clone $query)->chunkById(100, static function ($records) use ($resource, $context, $fresh, $surfaceGate, &$authorized): bool {
+                        if ($records->isEmpty()) {
+                            return true;
+                        }
+
+                        if (! $surfaceGate instanceof DefaultFilamentSurfaceGate) {
+                            foreach ($records as $record) {
+                                if (! $surfaceGate->authorizeResource($resource, 'view', $record, $context->plugin)->allowed()) {
+                                    $authorized = false;
+
+                                    return false;
+                                }
+                            }
+
+                            return true;
+                        }
+
+                        $first = $records->first();
+
+                        /** @var list<int|string> $keys */
+                        $keys = [];
+
                         foreach ($records as $record) {
-                            if (! FilamentGate::resource($resource, 'view', $record)->allowed()) {
+                            $key = $record->getKey();
+
+                            if (! is_a($record, $resource::getModel(), true) || (! is_int($key) && ! is_string($key))) {
+                                $authorized = false;
+
+                                return false;
+                            }
+
+                            $keys[] = $key;
+                        }
+
+                        $freshQuery = $first->newQuery();
+                        $freshQuery->getQuery()->useWritePdo();
+
+                        /** @var array<int|string, Model> $freshByKey */
+                        $freshByKey = [];
+
+                        foreach ($freshQuery->whereKey(array_values(array_unique($keys)))->get() as $freshRecord) {
+                            $freshKey = $freshRecord->getKey();
+
+                            if (is_int($freshKey) || is_string($freshKey)) {
+                                $freshByKey[$freshKey] = $freshRecord;
+                            }
+                        }
+
+                        foreach ($keys as $key) {
+                            $freshRecord = $freshByKey[$key] ?? null;
+
+                            if (! $freshRecord instanceof Model || ! $surfaceGate->authorizeFreshRecord($resource, 'view', $freshRecord, $context, $fresh)->allowed()) {
                                 $authorized = false;
 
                                 return false;
@@ -82,5 +148,10 @@ final class AuthorizesExports
         }
 
         abort_unless($authorized, 403);
+    }
+
+    private static function surfaceGate(): FilamentSurfaceGate
+    {
+        return resolve(FilamentSurfaceGate::class);
     }
 }

@@ -22,6 +22,10 @@ final class SchemaOwnershipRegistry implements SchemaOwnership
 
     public function declare(string $owner, array $nouns): void
     {
+        if (trim($owner) === '') {
+            throw new InvalidConfiguration(["{$this->configPath}: owner must be a non-empty string"]);
+        }
+
         foreach ($nouns as $noun) {
             if (preg_match('/\A[a-z][a-z0-9]*(_[a-z0-9]+)*\z/', $noun) !== 1) {
                 throw new InvalidConfiguration(["{$this->configPath}.{$owner}: '{$noun}' is not a lower-case snake noun"]);
@@ -32,7 +36,9 @@ final class SchemaOwnershipRegistry implements SchemaOwnership
             if ($current !== null && $current !== $owner) {
                 throw new InvalidConfiguration(["{$this->configPath}.{$owner}: noun '{$noun}' is already owned by '{$current}'"]);
             }
+        }
 
+        foreach ($nouns as $noun) {
             $this->nouns[$noun] = $owner;
         }
 
@@ -47,16 +53,25 @@ final class SchemaOwnershipRegistry implements SchemaOwnership
 
         $owner = null;
         $longest = 0;
+        $exact = false;
 
         foreach ($this->nouns as $noun => $candidate) {
-            $covers = $logical === $noun
+            $isExact = $logical === $noun;
+            $covers = $isExact
                 || $logical === Str::plural($noun)
                 || str_starts_with($logical, "{$noun}_");
 
-            // The longest noun wins, so `x_acme` beats a hypothetical `x`.
-            if ($covers && strlen($noun) > $longest) {
+            if (! $covers) {
+                continue;
+            }
+
+            $length = strlen($noun);
+
+            // The longest noun wins, so `x_acme` beats a hypothetical `x`; on equal length an exact match wins.
+            if ($length > $longest || ($length === $longest && $isExact && ! $exact)) {
                 $owner = $candidate;
-                $longest = strlen($noun);
+                $longest = $length;
+                $exact = $isExact;
             }
         }
 

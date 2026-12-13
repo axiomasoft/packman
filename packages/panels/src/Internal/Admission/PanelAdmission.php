@@ -42,7 +42,23 @@ final readonly class PanelAdmission implements PanelAdmitter
             return null;
         }
 
-        if ($panel->scopeMode() === AssignmentScopeMode::Required && ($scopeType === null || $scopeType === '' || $scopeId === null || $scopeId === '')) {
+        if (($scopeType === null) !== ($scopeId === null)) {
+            return null;
+        }
+
+        if ($scopeType !== null && (trim($scopeType) === '' || trim((string) $scopeId) === '')) {
+            return null;
+        }
+
+        if ($panel->scopeMode() === AssignmentScopeMode::None && $scopeType !== null) {
+            return null;
+        }
+
+        if ($panel->scopeMode() === AssignmentScopeMode::Required && $scopeType === null) {
+            return null;
+        }
+
+        if ($scopeType !== null && $panel->scopeTypes() !== [] && ! in_array($scopeType, $panel->scopeTypes(), true)) {
             return null;
         }
 

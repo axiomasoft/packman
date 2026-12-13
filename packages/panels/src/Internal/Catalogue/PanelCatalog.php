@@ -193,6 +193,8 @@ final class PanelCatalog
             $segments[explode('.', $local, 2)[0]] ??= $local;
         }
 
+        $catalog->segments = $segments;
+
         $catalog->enumKeys = array_filter(
             $this->enumKeys,
             fn (string $local): bool => isset($this->static[$local]),
@@ -221,8 +223,6 @@ final class PanelCatalog
 
             $catalog->add($definition, ['source' => 'dynamic', 'origin' => 'dynamic']);
         }
-
-        $catalog->segments = $segments;
 
         return $catalog;
     }

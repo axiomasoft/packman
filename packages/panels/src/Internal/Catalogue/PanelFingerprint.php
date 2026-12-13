@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Packman\Panels\Internal\Catalogue;
 
+use BackedEnum;
 use Closure;
 use Packman\Attributes\Internal;
 use Packman\Panels\Builder\Panel;
@@ -45,10 +46,21 @@ final class PanelFingerprint
             ];
         }
 
+        $entry = $panel->entry();
+        $entryKey = match (true) {
+            $entry === null => null,
+            is_string($entry) => $entry,
+            $entry instanceof BackedEnum => $entry::class.'::'.$entry->name.'='.(string) $entry->value,
+            default => $entry::class.'::'.$entry->name,
+        };
+
         return [
             'id' => $panel->id(),
             'prefix' => $panel->prefix(),
             'default' => $panel->isDefault(),
+            'entry' => $entryKey,
+            'middleware' => $panel->middleware(),
+            'require_route_checks' => $panel->requiresRouteChecks(),
             'settings' => array_map(
                 static fn (array $setting): bool|int|string|null => $setting['value'],
                 $panel->settings()->toArray(),

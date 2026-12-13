@@ -19,7 +19,24 @@ use Packman\Modules\Contracts\Lifecycle\RecordsRegistrar;
 use stdClass;
 use Throwable;
 
-/** Shared ownership boundary for lifecycle and template module migrations. */
+/**
+ * Shared ownership boundary for lifecycle and template module migrations.
+ *
+ * @phpstan-type SchemaSnapshot array{
+ *     tables: array<string, int>,
+ *     tableKinds: array<string, string>,
+ *     tableOids: array<int, true>,
+ *     tableByOid: array<int, string>,
+ *     columns: array<string, bool>,
+ *     indexes: array<string, string>,
+ *     indexOids: array<int, true>,
+ *     indexMeta: array<string, array{oid: int, kind: string}>,
+ *     indexByOid: array<int, string>,
+ *     indexParents: array<int, string>,
+ *     tablePartitionEdges: array<string, true>,
+ *     indexPartitionEdges: array<string, true>,
+ * }
+ */
 #[Internal]
 final readonly class ModuleMigrationClaims
 {
@@ -29,8 +46,12 @@ final readonly class ModuleMigrationClaims
      * Listeners are attached to and removed from the concrete Laravel dispatcher. `Event::fake()`
      * wraps it: listen() is forwarded but forget() is a no-op, so the wrapped instance is used.
      */
-    public function __construct(private Connection $connection, private RecordsRegistrar $records, EventDispatcher $events)
-    {
+    public function __construct(
+        private Connection $connection,
+        private RecordsRegistrar $records,
+        EventDispatcher $events,
+        private string $recordsTable = 'mod_records',
+    ) {
         $concrete = $events instanceof EventFake ? $events->dispatcher : $events;
 
         if (! $concrete instanceof Dispatcher) {
@@ -56,13 +77,13 @@ final readonly class ModuleMigrationClaims
         $events = $this->events;
         $module = null;
 
-        /** @var array{tables: array<string, int>, columns: array<string, bool>, indexes: array<string, string>}|null $snapshot */
+        /** @var SchemaSnapshot|null $snapshot */
         $snapshot = null;
 
         $started = function (MigrationStarted $event) use (&$snapshot, &$module, $moduleForMigration): void {
             if ($event->method === 'up') {
                 $module = $moduleForMigration($event->migration);
-                $snapshot = $module === null ? null : $this->schemaObjects();
+                $snapshot = $module === null ? null : $this->schemaSnapshot();
             }
         };
 
@@ -71,7 +92,7 @@ final readonly class ModuleMigrationClaims
                 return;
             }
 
-            $this->claimSchemaDelta(module: $module, before: $snapshot, after: $this->schemaObjects());
+            $this->claimSchemaDelta(module: $module, before: $snapshot, after: $this->schemaSnapshot());
             $snapshot = null;
         };
 
@@ -111,8 +132,8 @@ final readonly class ModuleMigrationClaims
     }
 
     /**
-     * @param  array{tables: array<string, int>, columns: array<string, bool>, indexes: array<string, string>}  $before
-     * @param  array{tables: array<string, int>, columns: array<string, bool>, indexes: array<string, string>}  $after
+     * @param  SchemaSnapshot  $before
+     * @param  SchemaSnapshot  $after
      */
     private function claimSchemaDelta(string $module, array $before, array $after): void
     {
@@ -120,6 +141,11 @@ final readonly class ModuleMigrationClaims
         // after its parent gets the higher seq and therefore drops first.
         $newTables = array_diff_key($after['tables'], $before['tables']);
         asort($newTables);
+
+        $newIndexes = array_diff_key($after['indexes'], $before['indexes']);
+
+        $this->assertNoForeignTablePartitions($module, $newTables, $before, $after);
+        $this->assertNoForeignIndexPartitions($module, $newIndexes, $before, $after);
 
         foreach (array_keys($newTables) as $table) {
             $this->records->claim(module: $module, recordType: 'table', reference: $table);
@@ -142,14 +168,20 @@ final readonly class ModuleMigrationClaims
         }
 
         // Indexes created on a pre-existing table (same reasoning as columns).
-        foreach ($after['indexes'] as $index => $table) {
-            if (isset($before['indexes'][$index])) {
+        // Skip attached child partition indexes: PostgreSQL drops children with
+        // their parent partitioned index and rejects dropping a child index directly (2BP01).
+        foreach ($newIndexes as $index => $table) {
+            if (! isset($before['tables'][$table])) {
                 continue;
             }
 
-            if (isset($before['tables'][$table])) {
-                $this->records->claim(module: $module, recordType: 'index', reference: $index);
+            $indexOid = $after['indexMeta'][$index]['oid'] ?? null;
+
+            if ($indexOid !== null && isset($after['indexParents'][$indexOid])) {
+                continue;
             }
+
+            $this->records->claim(module: $module, recordType: 'index', reference: $index);
         }
     }
 
@@ -163,13 +195,37 @@ final readonly class ModuleMigrationClaims
      */
     public function schemaObjects(): array
     {
+        $snapshot = $this->schemaSnapshot();
+
+        return [
+            'tables' => $snapshot['tables'],
+            'columns' => $snapshot['columns'],
+            'indexes' => $snapshot['indexes'],
+        ];
+    }
+
+    /** @return SchemaSnapshot */
+    private function schemaSnapshot(): array
+    {
         $connection = $this->connection;
 
         $tables = [];
+        $tableKinds = [];
+        $tableByOid = [];
 
-        foreach ($connection->select("select c.relname as name, c.oid::bigint as oid from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind = 'r' and n.nspname = current_schema()") as $row) {
-            assert($row instanceof stdClass && is_string($row->name) && (is_int($row->oid) || is_numeric($row->oid)));
-            $tables[$row->name] = (int) $row->oid;
+        foreach ($connection->select("select c.relname as name, c.oid::bigint as oid, c.relkind::text as kind from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r', 'p') and n.nspname = current_schema()") as $row) {
+            assert($row instanceof stdClass && is_string($row->name) && (is_int($row->oid) || is_numeric($row->oid)) && is_string($row->kind));
+            $oid = (int) $row->oid;
+            $tables[$row->name] = $oid;
+            $tableKinds[$row->name] = $row->kind;
+            $tableByOid[$oid] = $row->name;
+        }
+
+        $tableOids = [];
+
+        foreach ($connection->select("select c.oid::bigint as oid from pg_class c where c.relkind in ('r', 'p', 'f')") as $row) {
+            assert($row instanceof stdClass && (is_int($row->oid) || is_numeric($row->oid)));
+            $tableOids[(int) $row->oid] = true;
         }
 
         $columns = [];
@@ -180,12 +236,245 @@ final readonly class ModuleMigrationClaims
         }
 
         $indexes = [];
+        $indexMeta = [];
+        $indexByOid = [];
 
-        foreach ($connection->select("select i.relname as name, t.relname as tbl from pg_class i join pg_index ix on ix.indexrelid = i.oid join pg_class t on t.oid = ix.indrelid join pg_namespace n on n.oid = i.relnamespace where i.relkind = 'i' and n.nspname = current_schema()") as $row) {
-            assert($row instanceof stdClass && is_string($row->name) && is_string($row->tbl));
+        foreach ($connection->select("select i.relname as name, t.relname as tbl, i.oid::bigint as oid, i.relkind::text as kind from pg_class i join pg_index ix on ix.indexrelid = i.oid join pg_class t on t.oid = ix.indrelid join pg_namespace n on n.oid = i.relnamespace where i.relkind in ('i', 'I') and n.nspname = current_schema()") as $row) {
+            assert($row instanceof stdClass && is_string($row->name) && is_string($row->tbl) && (is_int($row->oid) || is_numeric($row->oid)) && is_string($row->kind));
+            $oid = (int) $row->oid;
             $indexes[$row->name] = $row->tbl;
+            $indexMeta[$row->name] = ['oid' => $oid, 'kind' => $row->kind];
+            $indexByOid[$oid] = $row->name;
         }
 
-        return ['tables' => $tables, 'columns' => $columns, 'indexes' => $indexes];
+        $indexOids = [];
+
+        foreach ($connection->select("select c.oid::bigint as oid from pg_class c where c.relkind in ('i', 'I')") as $row) {
+            assert($row instanceof stdClass && (is_int($row->oid) || is_numeric($row->oid)));
+            $indexOids[(int) $row->oid] = true;
+        }
+
+        $indexParents = [];
+
+        foreach ($connection->select("select i.inhrelid::bigint as child_oid, p.relname as parent_name from pg_inherits i join pg_class c on c.oid = i.inhrelid join pg_class p on p.oid = i.inhparent join pg_namespace pn on pn.oid = p.relnamespace where p.relkind = 'I' and c.relispartition and pn.nspname = current_schema()") as $row) {
+            assert($row instanceof stdClass && (is_int($row->child_oid) || is_numeric($row->child_oid)) && is_string($row->parent_name));
+            $indexParents[(int) $row->child_oid] = $row->parent_name;
+        }
+
+        $tablePartitionEdges = [];
+
+        foreach ($connection->select("select i.inhparent::bigint as parent_oid, i.inhrelid::bigint as child_oid from pg_inherits i join pg_class p on p.oid = i.inhparent join pg_class c on c.oid = i.inhrelid where p.relkind = 'p' and c.relispartition") as $row) {
+            assert($row instanceof stdClass && (is_int($row->parent_oid) || is_numeric($row->parent_oid)) && (is_int($row->child_oid) || is_numeric($row->child_oid)));
+            $tablePartitionEdges[((int) $row->parent_oid).':'.((int) $row->child_oid)] = true;
+        }
+
+        $indexPartitionEdges = [];
+
+        foreach ($connection->select("select i.inhparent::bigint as parent_oid, i.inhrelid::bigint as child_oid from pg_inherits i join pg_class p on p.oid = i.inhparent join pg_class c on c.oid = i.inhrelid where p.relkind = 'I' and c.relispartition") as $row) {
+            assert($row instanceof stdClass && (is_int($row->parent_oid) || is_numeric($row->parent_oid)) && (is_int($row->child_oid) || is_numeric($row->child_oid)));
+            $indexPartitionEdges[((int) $row->parent_oid).':'.((int) $row->child_oid)] = true;
+        }
+
+        return [
+            'tables' => $tables,
+            'tableKinds' => $tableKinds,
+            'tableOids' => $tableOids,
+            'tableByOid' => $tableByOid,
+            'columns' => $columns,
+            'indexes' => $indexes,
+            'indexOids' => $indexOids,
+            'indexMeta' => $indexMeta,
+            'indexByOid' => $indexByOid,
+            'indexParents' => $indexParents,
+            'tablePartitionEdges' => $tablePartitionEdges,
+            'indexPartitionEdges' => $indexPartitionEdges,
+        ];
+    }
+
+    /**
+     * @param  array<string, int>  $newTables
+     * @param  SchemaSnapshot  $before
+     * @param  SchemaSnapshot  $after
+     */
+    private function assertNoForeignTablePartitions(string $module, array $newTables, array $before, array $after): void
+    {
+        $partitionedParents = [];
+
+        foreach (array_keys($newTables) as $table) {
+            if (($after['tableKinds'][$table] ?? null) === 'p') {
+                $partitionedParents[$table] = true;
+            }
+        }
+
+        foreach (array_keys(array_diff_key($after['tablePartitionEdges'], $before['tablePartitionEdges'])) as $edge) {
+            $parentOid = (int) explode(':', $edge, 2)[0];
+            $parentName = $after['tableByOid'][$parentOid] ?? null;
+
+            if ($parentName !== null && ($after['tableKinds'][$parentName] ?? null) === 'p' && (isset($newTables[$parentName]) || $this->isExclusivelyOwned($module, 'table', $parentName))) {
+                $partitionedParents[$parentName] = true;
+            }
+        }
+
+        foreach (array_keys($partitionedParents) as $parent) {
+            $descendants = $this->connection->select(
+                "with recursive descendants as (
+                    select i.inhrelid as oid
+                    from pg_inherits i
+                    join pg_class p on p.oid = i.inhparent
+                    join pg_namespace pn on pn.oid = p.relnamespace
+                    join pg_class c on c.oid = i.inhrelid
+                    where p.relname = ?
+                      and p.relkind = 'p'
+                      and pn.nspname = current_schema()
+                      and c.relispartition
+                    union
+                    select i.inhrelid as oid
+                    from pg_inherits i
+                    join descendants d on d.oid = i.inhparent
+                    join pg_class c on c.oid = i.inhrelid
+                    where c.relispartition
+                )
+                select cn.nspname as schema_name, c.relname as name, c.oid::bigint as oid, current_schema() as current_schema
+                from descendants d
+                join pg_class c on c.oid = d.oid
+                join pg_namespace cn on cn.oid = c.relnamespace",
+                [$parent],
+            );
+
+            foreach ($descendants as $row) {
+                assert($row instanceof stdClass && is_string($row->schema_name) && is_string($row->name) && (is_int($row->oid) || is_numeric($row->oid)) && is_string($row->current_schema));
+                $oid = (int) $row->oid;
+                $inCurrentSchema = $row->schema_name === $row->current_schema;
+
+                if ($inCurrentSchema && isset($newTables[$row->name]) && ! isset($before['tableOids'][$oid])) {
+                    continue;
+                }
+
+                if ($inCurrentSchema && $this->isExclusivelyOwned($module, 'table', $row->name)) {
+                    continue;
+                }
+
+                throw new LogicException(sprintf(
+                    'Module [%s] migration attached unowned partition [%s.%s] to partitioned table [%s].',
+                    $module,
+                    $row->schema_name,
+                    $row->name,
+                    $parent,
+                ));
+            }
+        }
+    }
+
+    /**
+     * @param  array<string, string>  $newIndexes
+     * @param  SchemaSnapshot  $before
+     * @param  SchemaSnapshot  $after
+     */
+    private function assertNoForeignIndexPartitions(string $module, array $newIndexes, array $before, array $after): void
+    {
+        $partitionedIndexes = [];
+
+        foreach (array_keys($newIndexes) as $index) {
+            if (($after['indexMeta'][$index]['kind'] ?? null) === 'I') {
+                $partitionedIndexes[$index] = true;
+            }
+        }
+
+        foreach (array_keys(array_diff_key($after['indexPartitionEdges'], $before['indexPartitionEdges'])) as $edge) {
+            $parentOid = (int) explode(':', $edge, 2)[0];
+            $parentName = $after['indexByOid'][$parentOid] ?? null;
+
+            if ($parentName !== null && ($after['indexMeta'][$parentName]['kind'] ?? null) === 'I' && (isset($newIndexes[$parentName]) || $this->isExclusivelyOwned($module, 'index', $parentName))) {
+                $partitionedIndexes[$parentName] = true;
+            }
+        }
+
+        foreach (array_keys($partitionedIndexes) as $parentIndex) {
+            $descendants = $this->connection->select(
+                "with recursive descendants as (
+                    select i.inhrelid as oid
+                    from pg_inherits i
+                    join pg_class p on p.oid = i.inhparent
+                    join pg_namespace pn on pn.oid = p.relnamespace
+                    join pg_class c on c.oid = i.inhrelid
+                    where p.relname = ?
+                      and p.relkind = 'I'
+                      and pn.nspname = current_schema()
+                      and c.relispartition
+                    union
+                    select i.inhrelid as oid
+                    from pg_inherits i
+                    join descendants d on d.oid = i.inhparent
+                    join pg_class c on c.oid = i.inhrelid
+                    where c.relispartition
+                )
+                select cn.nspname as schema_name, c.relname as name, tn.nspname as table_schema, t.relname as table_name, c.oid::bigint as oid, current_schema() as current_schema
+                from descendants d
+                join pg_class c on c.oid = d.oid
+                join pg_namespace cn on cn.oid = c.relnamespace
+                join pg_index ix on ix.indexrelid = c.oid
+                join pg_class t on t.oid = ix.indrelid
+                join pg_namespace tn on tn.oid = t.relnamespace",
+                [$parentIndex],
+            );
+
+            foreach ($descendants as $row) {
+                assert($row instanceof stdClass && is_string($row->schema_name) && is_string($row->name) && is_string($row->table_schema) && is_string($row->table_name) && (is_int($row->oid) || is_numeric($row->oid)) && is_string($row->current_schema));
+                $oid = (int) $row->oid;
+                $inCurrentSchema = $row->schema_name === $row->current_schema && $row->table_schema === $row->current_schema;
+
+                if (! $inCurrentSchema) {
+                    throw new LogicException(sprintf(
+                        'Module [%s] migration attached cross-schema partition index [%s.%s] to partitioned index [%s].',
+                        $module,
+                        $row->schema_name,
+                        $row->name,
+                        $parentIndex,
+                    ));
+                }
+
+                if (! isset($before['indexOids'][$oid])) {
+                    continue;
+                }
+
+                if ($this->isIndexOwnedByModule($module, $row->name, $row->table_name)) {
+                    continue;
+                }
+
+                throw new LogicException(sprintf(
+                    'Module [%s] migration attached pre-existing unowned index [%s.%s] to partitioned index [%s].',
+                    $module,
+                    $row->schema_name,
+                    $row->name,
+                    $parentIndex,
+                ));
+            }
+        }
+    }
+
+    private function isExclusivelyOwned(string $module, string $recordType, string $reference): bool
+    {
+        $owners = $this->connection->table($this->recordsTable)
+            ->where('record_type', $recordType)
+            ->where('reference', $reference)
+            ->pluck('module_name')
+            ->all();
+
+        return $owners === [$module];
+    }
+
+    private function isIndexOwnedByModule(string $module, string $indexName, string $tableName): bool
+    {
+        $indexOwners = $this->connection->table($this->recordsTable)
+            ->where('record_type', 'index')
+            ->where('reference', $indexName)
+            ->pluck('module_name')
+            ->all();
+
+        if ($indexOwners !== []) {
+            return $indexOwners === [$module];
+        }
+
+        return $this->isExclusivelyOwned($module, 'table', $tableName);
     }
 }

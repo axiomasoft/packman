@@ -12,6 +12,7 @@ use Packman\Panels\Builder\PanelProvider as BuilderPanelProvider;
 use Packman\Panels\Contracts\Registry\PanelProvider;
 use Packman\Panels\Contracts\Registry\PanelRegistry;
 use Packman\Panels\Exceptions\Definition\DefinitionException;
+use Packman\Panels\Exceptions\Registry\RegistryFrozenException;
 use Packman\Panels\Internal\Configuration\PanelsOptions;
 use WeakMap;
 
@@ -48,8 +49,15 @@ final class PanelExtensionBridge
 
         foreach ($providerClasses as $providerClass) {
             if (is_subclass_of($providerClass, BuilderPanelProvider::class)) {
-                if ($registry !== null && ! $registry->isFrozen()) {
+                if ($registry !== null && self::isUnregistered($registry, $providerClass)) {
+                    if ($registry->isFrozen()) {
+                        throw new RegistryFrozenException(
+                            'Cannot register panel provider ['.$providerClass.'] after PanelRegistry has frozen.',
+                        );
+                    }
+
                     $registry->register($providerClass);
+                    self::markRegistered($registry, $providerClass);
                 }
 
                 continue;
@@ -69,6 +77,48 @@ final class PanelExtensionBridge
                 'WithPanels provider ['.$providerClass.'] must implement '.PanelProvider::class.' or extend '.BuilderPanelProvider::class.'.',
             );
         }
+    }
+
+    /**
+     * @param  class-string  $providerClass
+     */
+    private static function isUnregistered(PanelRegistry $registry, string $providerClass): bool
+    {
+        $map = self::registeredMap();
+
+        if (! $map->offsetExists($registry)) {
+            return true;
+        }
+
+        return ! isset($map->offsetGet($registry)[$providerClass]);
+    }
+
+    /**
+     * @param  class-string  $providerClass
+     */
+    private static function markRegistered(PanelRegistry $registry, string $providerClass): void
+    {
+        $map = self::registeredMap();
+        $entries = $map->offsetExists($registry) ? $map->offsetGet($registry) : [];
+        $entries[$providerClass] = true;
+        $map->offsetSet($registry, $entries);
+    }
+
+    /**
+     * @return WeakMap<PanelRegistry, array<class-string, true>>
+     */
+    private static function registeredMap(): WeakMap
+    {
+        /** @var WeakMap<PanelRegistry, array<class-string, true>>|null $registered */
+        static $registered = null;
+
+        if (! $registered instanceof WeakMap) {
+            /** @var WeakMap<PanelRegistry, array<class-string, true>> $map */
+            $map = new WeakMap;
+            $registered = $map;
+        }
+
+        return $registered;
     }
 
     /**

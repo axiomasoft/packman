@@ -17,6 +17,8 @@ enum TenantMode: string
 
     public function accepts(string $id): bool
     {
-        return $id !== '' && ($this === self::None || ! in_array($id, ['global', 'system'], true));
+        $normalized = strtolower(trim($id));
+
+        return $normalized !== '' && ($this === self::None || ! in_array($normalized, ['global', 'system'], true));
     }
 }

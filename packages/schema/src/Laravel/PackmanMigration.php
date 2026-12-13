@@ -68,17 +68,22 @@ abstract class PackmanMigration extends Migration
 
         $this->schema()->create($table, $define);
 
-        if ($this->db()->getDriverName() === 'pgsql') {
-            $primary = $this->db()->selectOne(
+        $db = $this->db();
+
+        if ($db->getDriverName() === 'pgsql') {
+            $grammar = $db->getQueryGrammar();
+            $physical = $db->getTablePrefix().$table;
+            $wrappedTable = $grammar->wrapTable($table);
+            $primary = $db->selectOne(
                 "select conname from pg_constraint where conrelid = ?::regclass and contype = 'p'",
-                [$table],
+                [$wrappedTable],
                 useReadPdo: false,
             );
             $current = is_object($primary) && property_exists($primary, 'conname') && is_string($primary->conname) ? $primary->conname : null;
-            $wanted = ConstraintNames::primary($table);
+            $wanted = ConstraintNames::primary($physical);
 
             if ($current !== null && $current !== $wanted) {
-                $this->db()->statement("alter table \"{$table}\" rename constraint \"{$current}\" to \"{$wanted}\"");
+                $db->statement('alter table '.$wrappedTable.' rename constraint '.$grammar->wrap($current).' to '.$grammar->wrap($wanted));
             }
         }
 
@@ -155,16 +160,20 @@ abstract class PackmanMigration extends Migration
     /** Adds `CHECK ($expression)` named `{table}_{name}_ck` to an existing table. */
     protected function check(string $table, string $name, string $expression): void
     {
-        $constraint = ConstraintNames::check($table, $name);
+        $db = $this->db();
+        $grammar = $db->getQueryGrammar();
+        $constraint = ConstraintNames::check($db->getTablePrefix().$table, $name);
 
-        $this->db()->statement("alter table \"{$table}\" add constraint \"{$constraint}\" check ({$expression})");
+        $db->statement('alter table '.$grammar->wrapTable($table).' add constraint '.$grammar->wrap($constraint)." check ({$expression})");
     }
 
     /** Adds `EXCLUDE USING gist ($elements)` named `{table}_{name}_ex` to an existing table. */
     protected function exclude(string $table, string $name, string $elements): void
     {
-        $constraint = ConstraintNames::exclusion($table, $name);
+        $db = $this->db();
+        $grammar = $db->getQueryGrammar();
+        $constraint = ConstraintNames::exclusion($db->getTablePrefix().$table, $name);
 
-        $this->db()->statement("alter table \"{$table}\" add constraint \"{$constraint}\" exclude using gist ({$elements})");
+        $db->statement('alter table '.$grammar->wrapTable($table).' add constraint '.$grammar->wrap($constraint)." exclude using gist ({$elements})");
     }
 }

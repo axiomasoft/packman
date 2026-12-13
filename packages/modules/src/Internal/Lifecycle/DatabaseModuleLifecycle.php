@@ -516,12 +516,22 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
                 ->orderByDesc('seq')
                 ->get(['record_type', 'reference']);
 
+            $ownedTables = [];
+
+            foreach ($claims as $claim) {
+                assert(is_string($claim->reference));
+
+                if ($claim->record_type === 'table') {
+                    $ownedTables[$claim->reference] = true;
+                }
+            }
+
             foreach ($claims as $claim) {
                 assert(is_string($claim->reference));
                 match ($claim->record_type) {
-                    'table' => $this->dropOwnedTable(table: $claim->reference, droppedTables: $droppedTables),
+                    'table' => $this->dropOwnedTable(module: $module, table: $claim->reference, ownedTables: $ownedTables, droppedTables: $droppedTables),
                     'column' => $this->dropOwnedColumn($claim->reference),
-                    'index' => $this->dropOwnedIndex($claim->reference),
+                    'index' => $this->dropOwnedIndex(module: $module, index: $claim->reference),
                     // role/permission/menu/setting/seed/blueprint/feature_flag/other
                     // are logical claims with no core-owned schema sink in P1 (roles
                     // are aut_* in P2, menus land later): their teardown is the
@@ -546,9 +556,69 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
         $this->db()->afterCommit(fn () => $this->events->dispatch(new ModulePurged(module: $module, droppedTables: $droppedTables)));
     }
 
-    /** @param  list<string>  $droppedTables */
-    private function dropOwnedTable(string $table, array &$droppedTables): void
+    /**
+     * @param  array<string, true>  $ownedTables
+     * @param  list<string>  $droppedTables
+     */
+    private function dropOwnedTable(string $module, string $table, array $ownedTables, array &$droppedTables): void
     {
+        $relation = $this->db()->selectOne(
+            'select current_schema() as schema_name, c.relkind::text as kind from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relname = ? and n.nspname = current_schema()',
+            [$table],
+        );
+
+        if ($relation instanceof stdClass && $relation->kind === 'p') {
+            assert(is_string($relation->schema_name));
+            $this->db()->statement(sprintf(
+                'LOCK TABLE %s.%s IN ACCESS EXCLUSIVE MODE',
+                $this->quoteIdentifier($relation->schema_name),
+                $this->quoteIdentifier($table),
+            ));
+
+            $descendants = $this->db()->select(
+                "with recursive descendants as (
+                    select i.inhrelid as oid
+                    from pg_inherits i
+                    join pg_class p on p.oid = i.inhparent
+                    join pg_namespace pn on pn.oid = p.relnamespace
+                    join pg_class c on c.oid = i.inhrelid
+                    where p.relname = ?
+                      and p.relkind = 'p'
+                      and pn.nspname = current_schema()
+                      and c.relispartition
+                    union
+                    select i.inhrelid as oid
+                    from pg_inherits i
+                    join descendants d on d.oid = i.inhparent
+                    join pg_class c on c.oid = i.inhrelid
+                    where c.relispartition
+                )
+                select cn.nspname as schema_name, c.relname as name, current_schema() as current_schema
+                from descendants d
+                join pg_class c on c.oid = d.oid
+                join pg_namespace cn on cn.oid = c.relnamespace",
+                [$table],
+            );
+
+            foreach ($descendants as $descendant) {
+                assert($descendant instanceof stdClass && is_string($descendant->schema_name) && is_string($descendant->name) && is_string($descendant->current_schema));
+
+                if (
+                    $descendant->schema_name !== $descendant->current_schema
+                    || ! isset($ownedTables[$descendant->name])
+                    || $this->isClaimedByAnotherModule($module, 'table', $descendant->name)
+                ) {
+                    throw new LogicException(sprintf(
+                        'Cannot purge module [%s]: partitioned table [%s] has unowned partition [%s.%s].',
+                        $module,
+                        $table,
+                        $descendant->schema_name,
+                        $descendant->name,
+                    ));
+                }
+            }
+        }
+
         $this->db()->getSchemaBuilder()->dropIfExists($table);
         $droppedTables[] = $table;
     }
@@ -564,9 +634,81 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
         $this->db()->statement(sprintf('ALTER TABLE %s DROP COLUMN IF EXISTS %s', $this->quoteIdentifier($table), $this->quoteIdentifier($column)));
     }
 
-    private function dropOwnedIndex(string $index): void
+    private function dropOwnedIndex(string $module, string $index): void
     {
+        $relation = $this->db()->selectOne(
+            'select i.relkind::text as kind, tn.nspname as table_schema, t.relname as table_name
+            from pg_class i
+            join pg_index ix on ix.indexrelid = i.oid
+            join pg_class t on t.oid = ix.indrelid
+            join pg_namespace tn on tn.oid = t.relnamespace
+            join pg_namespace n on n.oid = i.relnamespace
+            where i.relname = ?
+              and n.nspname = current_schema()',
+            [$index],
+        );
+
+        if ($relation instanceof stdClass && $relation->kind === 'I') {
+            assert(is_string($relation->table_schema) && is_string($relation->table_name));
+            $this->db()->statement(sprintf(
+                'LOCK TABLE %s.%s IN ACCESS EXCLUSIVE MODE',
+                $this->quoteIdentifier($relation->table_schema),
+                $this->quoteIdentifier($relation->table_name),
+            ));
+
+            $descendants = $this->db()->select(
+                "with recursive descendants as (
+                    select i.inhrelid as oid
+                    from pg_inherits i
+                    join pg_class p on p.oid = i.inhparent
+                    join pg_namespace pn on pn.oid = p.relnamespace
+                    join pg_class c on c.oid = i.inhrelid
+                    where p.relname = ?
+                      and p.relkind = 'I'
+                      and pn.nspname = current_schema()
+                      and c.relispartition
+                    union
+                    select i.inhrelid as oid
+                    from pg_inherits i
+                    join descendants d on d.oid = i.inhparent
+                    join pg_class c on c.oid = i.inhrelid
+                    where c.relispartition
+                )
+                select cn.nspname as schema_name, c.relname as name, current_schema() as current_schema
+                from descendants d
+                join pg_class c on c.oid = d.oid
+                join pg_namespace cn on cn.oid = c.relnamespace",
+                [$index],
+            );
+
+            foreach ($descendants as $descendant) {
+                assert($descendant instanceof stdClass && is_string($descendant->schema_name) && is_string($descendant->name) && is_string($descendant->current_schema));
+
+                if (
+                    $descendant->schema_name !== $descendant->current_schema
+                    || $this->isClaimedByAnotherModule($module, 'index', $descendant->name)
+                ) {
+                    throw new LogicException(sprintf(
+                        'Cannot purge module [%s]: partitioned index [%s] has unowned partition index [%s.%s].',
+                        $module,
+                        $index,
+                        $descendant->schema_name,
+                        $descendant->name,
+                    ));
+                }
+            }
+        }
+
         $this->db()->statement(sprintf('DROP INDEX IF EXISTS %s', $this->quoteIdentifier($index)));
+    }
+
+    private function isClaimedByAnotherModule(string $module, string $recordType, string $reference): bool
+    {
+        return $this->db()->table($this->recordsTable)
+            ->where('record_type', $recordType)
+            ->where('reference', $reference)
+            ->where('module_name', '!=', $module)
+            ->exists();
     }
 
     private function quoteIdentifier(string $identifier): string
@@ -576,7 +718,7 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
 
     private function reconcileClaims(string $module): void
     {
-        $objects = new ModuleMigrationClaims(connection: $this->db(), records: $this->records, events: $this->container->make('events'))->schemaObjects();
+        $objects = new ModuleMigrationClaims(connection: $this->db(), records: $this->records, events: $this->container->make('events'), recordsTable: $this->recordsTable)->schemaObjects();
 
         $claims = $this->db()->table($this->recordsTable)
             ->where('module_name', $module)
@@ -685,7 +827,7 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
 
             $before = $repository->getRan();
 
-            $claims = new ModuleMigrationClaims(connection: $this->db(), records: $this->records, events: $this->container->make('events'));
+            $claims = new ModuleMigrationClaims(connection: $this->db(), records: $this->records, events: $this->container->make('events'), recordsTable: $this->recordsTable);
             $error = $claims->run(moduleForMigration: static fn (Migration $migration): string => $module, run: static function () use ($migrator, $path): void {
                 $migrator->run([$path]);
             });

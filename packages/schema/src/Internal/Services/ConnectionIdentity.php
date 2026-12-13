@@ -21,8 +21,8 @@ final class ConnectionIdentity
 
         return match ($driver) {
             'sqlite' => self::sqlite($name, Values::string($config['database'] ?? '')),
-            'pgsql' => sprintf('pgsql://%s:%s/%s?schema=%s', self::host($config), Values::string($config['port'] ?? '5432'), Values::string($config['database'] ?? ''), self::searchPath($config)),
-            'mysql' => sprintf('mysql://%s:%s/%s', self::host($config), Values::string($config['port'] ?? '3306'), Values::string($config['database'] ?? '')),
+            'pgsql' => sprintf('pgsql://%s:%s/%s?schema=%s', self::host($config), self::port($config, '5432'), Values::string($config['database'] ?? ''), self::searchPath($config)),
+            'mysql' => sprintf('mysql://%s:%s/%s', self::host($config), self::port($config, '3306'), Values::string($config['database'] ?? '')),
             default => "unsupported:{$driver}@{$name}",
         };
     }
@@ -57,7 +57,19 @@ final class ConnectionIdentity
             $host = $host[0] ?? 'localhost';
         }
 
-        return strtolower(Values::string($host));
+        $normalized = strtolower(trim(Values::string($host)));
+
+        return $normalized !== '' ? $normalized : 'localhost';
+    }
+
+    /** @param  array<string, mixed>  $config */
+    private static function port(array $config, string $default): string
+    {
+        $write = $config['write'] ?? null;
+        $port = (is_array($write) ? ($write['port'] ?? null) : null) ?? $config['port'] ?? $default;
+        $normalized = trim(Values::string($port));
+
+        return $normalized !== '' ? $normalized : $default;
     }
 
     /** @param  array<string, mixed>  $config */

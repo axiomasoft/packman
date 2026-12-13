@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace Packman\Filament\Security\Surface;
 
 use Closure;
+use Filament\Pages\Page;
+use Filament\Resources\Pages\Page as ResourcePage;
 use Filament\Tables\Columns\Contracts\Editable;
 use Filament\Tables\Contracts\HasTable;
+use Filament\Widgets\Widget;
 use Illuminate\Database\Eloquent\Model;
 use Livewire\ImplicitlyBoundMethod;
 use Packman\Attributes\Internal;
@@ -30,9 +33,26 @@ final class RefusesEditableColumns
         }
 
         $context = FilamentContext::serving();
+
+        if ($context?->enforced() !== true) {
+            return;
+        }
+
         $resource = FilamentContext::resourceOf($component);
 
-        if ($context?->enforced() !== true || $resource === null || $context->excludes('resources', $resource)) {
+        if ($resource !== null) {
+            if ($context->excludes('resources', $resource)) {
+                return;
+            }
+        } elseif ($component instanceof Widget) {
+            if ($context->excludes('widgets', $component::class)) {
+                return;
+            }
+        } elseif ($component instanceof Page && ! $component instanceof ResourcePage) {
+            if ($context->excludes('pages', $component::class)) {
+                return;
+            }
+        } else {
             return;
         }
 

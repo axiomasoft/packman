@@ -46,7 +46,7 @@ final readonly class CompiledProblemRegistry implements ProblemRegistry
                 }
 
                 if ($contribution->sourceRoots !== []) {
-                    $file = new ReflectionClass($definition->code)->getFileName();
+                    $file = self::enumFile($definition->code::class);
                     $owned = false;
                     foreach ($contribution->sourceRoots as $root) {
                         $owned = $owned || ($file !== false && str_starts_with($file, $root.DIRECTORY_SEPARATOR));
@@ -129,6 +129,15 @@ final readonly class CompiledProblemRegistry implements ProblemRegistry
     public function all(): array
     {
         return array_values($this->definitions);
+    }
+
+    /** @param class-string $enumClass */
+    private static function enumFile(string $enumClass): string|false
+    {
+        /** @var array<class-string, string|false> $cache */
+        static $cache = [];
+
+        return $cache[$enumClass] ??= new ReflectionClass($enumClass)->getFileName();
     }
 
     private static function categoryForStatus(int $status, ErrorCategory $declared): ErrorCategory

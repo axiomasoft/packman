@@ -53,6 +53,50 @@ final readonly class FilamentContext
             return null;
         }
 
+        /** @var list<FilamentPanelPlugin> $plugins */
+        $plugins = [];
+
+        foreach ($panel->getPlugins() as $plugin) {
+            if ($plugin instanceof FilamentPanelPlugin) {
+                $plugins[] = $plugin;
+            }
+        }
+
+        if ($plugins === []) {
+            return null;
+        }
+
+        $enforced = array_values(array_filter(
+            $plugins,
+            static fn (FilamentPanelPlugin $plugin): bool => $plugin->isEnforced(),
+        ));
+
+        if (count($enforced) === 1) {
+            return new self($panel, $enforced[0]);
+        }
+
+        if ($enforced !== []) {
+            $guardPanel = null;
+
+            foreach ($enforced as $plugin) {
+                $candidate = $plugin->getGuardPanel();
+
+                if ($candidate === null) {
+                    continue;
+                }
+
+                if ($guardPanel !== null && $guardPanel !== $candidate) {
+                    throw InvalidBindingStateException::invalidConfiguration(
+                        'Filament panel "'.$panel->getId().'" has conflicting enforced guard panels: "'.$guardPanel.'" and "'.$candidate.'".',
+                    );
+                }
+
+                $guardPanel = $candidate;
+            }
+
+            return new self($panel, CompositeFilamentPanelPlugin::from($enforced, $guardPanel));
+        }
+
         if ($panel->hasPlugin(PackmanFilamentPlugin::ID)) {
             $plugin = $panel->getPlugin(PackmanFilamentPlugin::ID);
 
@@ -61,13 +105,9 @@ final readonly class FilamentContext
             }
         }
 
-        foreach ($panel->getPlugins() as $plugin) {
-            if ($plugin instanceof FilamentPanelPlugin) {
-                return new self($panel, $plugin);
-            }
-        }
+        usort($plugins, static fn (FilamentPanelPlugin $a, FilamentPanelPlugin $b): int => strcmp($a->getId(), $b->getId()));
 
-        return null;
+        return new self($panel, $plugins[0]);
     }
 
     public function enforced(): bool

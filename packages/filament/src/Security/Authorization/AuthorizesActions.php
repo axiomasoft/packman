@@ -31,6 +31,8 @@ use Illuminate\Auth\Access\Response;
 use Illuminate\Database\Eloquent\Model;
 use Livewire\ImplicitlyBoundMethod;
 use Packman\Attributes\Internal;
+use Packman\Filament\Contracts\FilamentSurfaceGate;
+use Packman\Filament\Internal\Surface\DefaultFilamentSurfaceGate;
 use Packman\Filament\Internal\Surface\FilamentContext;
 use ReflectionFunction;
 use ReflectionProperty;
@@ -133,9 +135,19 @@ final class AuthorizesActions
         }
 
         $context = FilamentContext::serving();
-        $resource = FilamentContext::resourceOf($action->getLivewire());
 
-        if ($context?->enforced() !== true || $resource === null || $context->excludes('resources', $resource)) {
+        if ($context?->enforced() !== true) {
+            return;
+        }
+
+        $livewire = $action->getLivewire();
+        $resource = FilamentContext::resourceOf($livewire);
+
+        if ($resource !== null) {
+            if ($context->excludes('resources', $resource)) {
+                return;
+            }
+        } elseif (! $livewire instanceof Widget || $context->excludes('widgets', $livewire::class)) {
             return;
         }
 
@@ -144,8 +156,6 @@ final class AuthorizesActions
         if (! $action instanceof BulkAction) {
             return;
         }
-
-        $livewire = $action->getLivewire();
 
         if (! $livewire instanceof HasTable || ! $livewire instanceof HasActions || ! $livewire->getTable()->hasQuery()) {
             return;
@@ -317,15 +327,28 @@ final class AuthorizesActions
             return Response::deny();
         }
 
-        $ownerQuery = $owner[1]->newQuery();
-        $ownerQuery->getQuery()->useWritePdo();
-        $record = $ownerQuery->whereKey($owner[1]->getKey())->first();
+        $ownerRecord = $owner[1];
 
-        if (! $record instanceof Model || $record::class !== $owner[0]::getModel()) {
+        if ($ownerRecord::class !== $owner[0]::getModel() || $ownerRecord->getKey() === null) {
             return Response::deny();
         }
 
-        $response = FilamentGate::resource($owner[0], FilamentGate::relationAbility($livewire::class), $record);
+        $context = FilamentContext::current();
+        $surfaceGate = self::surfaceGate();
+
+        if (! ($surfaceGate instanceof DefaultFilamentSurfaceGate && $context !== null && $context->enforced() && ! $context->excludes('resources', $owner[0]))) {
+            $ownerQuery = $ownerRecord->newQuery();
+            $ownerQuery->getQuery()->useWritePdo();
+            $fresh = $ownerQuery->whereKey($ownerRecord->getKey())->first();
+
+            if (! $fresh instanceof Model || $fresh::class !== $owner[0]::getModel()) {
+                return Response::deny();
+            }
+
+            $ownerRecord = $fresh;
+        }
+
+        $response = FilamentGate::resource($owner[0], FilamentGate::relationAbility($livewire::class), $ownerRecord);
 
         if (! $response->allowed() || (! $action instanceof AttachAction && ! $action instanceof AssociateAction)) {
             return $response;
@@ -348,6 +371,11 @@ final class AuthorizesActions
             'why', 'why_grant' => 'view',
             default => $name,
         };
+    }
+
+    private static function surfaceGate(): FilamentSurfaceGate
+    {
+        return resolve(FilamentSurfaceGate::class);
     }
 
     private static function exports(Action $action): bool

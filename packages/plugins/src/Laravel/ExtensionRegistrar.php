@@ -95,6 +95,12 @@ final class ExtensionRegistrar implements PackageRegistrar
             return true;
         }
 
+        $tagged = $app->tagged(ExtensionPlugin::class);
+
+        if (is_countable($tagged) && count($tagged) > 0) {
+            return true;
+        }
+
         if ($app->bound(Repository::class)) {
             $configured = $app->make(Repository::class)->get('packman.plugins', []);
 
@@ -125,7 +131,7 @@ final class ExtensionRegistrar implements PackageRegistrar
                 return;
             }
 
-            self::registerPluginOptions($container);
+            self::registerPluginOptions($container, $abstract);
         });
 
         $app->afterResolving(FrozenContributions::class, static function (FrozenContributions $contributions, Application $app): void {
@@ -148,6 +154,7 @@ final class ExtensionRegistrar implements PackageRegistrar
 
     public function boot(Application $app): void
     {
+        self::catalog($app)->assertNoLateTaggedRegistrations($app);
         self::registerPluginOptions($app);
 
         if ($app->runningInConsole()) {
@@ -155,35 +162,94 @@ final class ExtensionRegistrar implements PackageRegistrar
         }
     }
 
-    private static function registerPluginOptions(Application $app): void
+    private static function registerPluginOptions(Application $app, ?string $targetOptionsClass = null): void
     {
-        /** @var WeakMap<Application, true>|null $registering */
-        static $registering = null;
-        $registering ??= new WeakMap;
-
-        // A gate can resolve its own options through this same container hook.
-        if (isset($registering[$app])) {
+        if ($app->resolved(FrozenContributions::class)) {
             return;
         }
 
-        $registering[$app] = true;
+        /** @var WeakMap<Application, true>|null $resolvingGates */
+        static $resolvingGates = null;
+
+        if (! $resolvingGates instanceof WeakMap) {
+            /** @var WeakMap<Application, true> $map */
+            $map = new WeakMap;
+            $resolvingGates = $map;
+        }
+
+        // A gate can resolve its own options through this same container hook.
+        if (isset($resolvingGates[$app])) {
+            return;
+        }
+
+        /** @var WeakMap<Application, array<string, true>>|null $activeTargets */
+        static $activeTargets = null;
+
+        if (! $activeTargets instanceof WeakMap) {
+            /** @var WeakMap<Application, array<string, true>> $map */
+            $map = new WeakMap;
+            $activeTargets = $map;
+        }
+
+        $targetKey = $targetOptionsClass ?? '*';
+        $targets = $activeTargets->offsetExists($app) ? $activeTargets->offsetGet($app) : [];
+
+        if (isset($targets[$targetKey])) {
+            return;
+        }
+
+        $targets[$targetKey] = true;
+        $activeTargets->offsetSet($app, $targets);
+
+        /** @var WeakMap<Application, array<string, true>>|null $activePlugins */
+        static $activePlugins = null;
+
+        if (! $activePlugins instanceof WeakMap) {
+            /** @var WeakMap<Application, array<string, true>> $map */
+            $map = new WeakMap;
+            $activePlugins = $map;
+        }
 
         try {
-            self::registerEarlyFacets($app);
+            self::registerEarlyFacets($app, $targetOptionsClass, $resolvingGates, $activePlugins);
         } finally {
-            unset($registering[$app]);
+            $remaining = $activeTargets->offsetExists($app) ? $activeTargets->offsetGet($app) : [];
+            unset($remaining[$targetKey]);
+
+            if ($remaining === []) {
+                unset($activeTargets[$app]);
+            } else {
+                $activeTargets->offsetSet($app, $remaining);
+            }
         }
     }
 
-    private static function registerEarlyFacets(Application $app): void
-    {
+    /**
+     * @param  WeakMap<Application, true>  $resolvingGates
+     * @param  WeakMap<Application, array<string, true>>  $activePlugins
+     */
+    private static function registerEarlyFacets(
+        Application $app,
+        ?string $targetOptionsClass,
+        WeakMap $resolvingGates,
+        WeakMap $activePlugins,
+    ): void {
         [$configured, $disabledIds] = self::pluginConfiguration($app);
         $disabled = array_fill_keys($disabledIds, true);
-        $classes = [...self::catalog($app)->builtInClasses(), ...array_filter($configured, is_string(...))];
+        $classes = [...self::catalog($app)->builtInClasses($app), ...array_filter($configured, is_string(...))];
         $gate = null;
+        $gateResolved = false;
 
         foreach (array_unique($classes) as $pluginClass) {
-            if (! is_subclass_of($pluginClass, ExtensionPlugin::class) || (! is_subclass_of($pluginClass, WithConfiguration::class) && ! is_subclass_of($pluginClass, WithDiagnostics::class))) {
+            if (! is_subclass_of($pluginClass, ExtensionPlugin::class)) {
+                continue;
+            }
+
+            if ($targetOptionsClass !== null) {
+                if (! is_subclass_of($pluginClass, WithConfiguration::class)) {
+                    continue;
+                }
+            } elseif (! is_subclass_of($pluginClass, WithConfiguration::class) && ! is_subclass_of($pluginClass, WithDiagnostics::class)) {
                 continue;
             }
 
@@ -205,13 +271,43 @@ final class ExtensionRegistrar implements PackageRegistrar
                 continue;
             }
 
-            $gate ??= self::activationGateFor($app);
+            if (! $gateResolved) {
+                $resolvingGates[$app] = true;
+
+                try {
+                    $gate = self::activationGateFor($app);
+                } finally {
+                    unset($resolvingGates[$app]);
+                }
+
+                $gateResolved = true;
+            }
 
             if ($gate !== null && ! $gate->isEnabled($id)) {
                 continue;
             }
 
-            $plugin = $candidate->activeInstance($app);
+            $resolving = $activePlugins->offsetExists($app) ? $activePlugins->offsetGet($app) : [];
+
+            if (isset($resolving[$pluginClass])) {
+                continue;
+            }
+
+            $resolving[$pluginClass] = true;
+            $activePlugins->offsetSet($app, $resolving);
+
+            try {
+                $plugin = $candidate->activeInstance($app);
+            } finally {
+                $remainingPlugins = $activePlugins->offsetExists($app) ? $activePlugins->offsetGet($app) : [];
+                unset($remainingPlugins[$pluginClass]);
+
+                if ($remainingPlugins === []) {
+                    unset($activePlugins[$app]);
+                } else {
+                    $activePlugins->offsetSet($app, $remainingPlugins);
+                }
+            }
 
             if ($plugin instanceof WithConfiguration) {
                 ExtensionFacetRegistrar::registerConfiguration(
@@ -221,9 +317,13 @@ final class ExtensionRegistrar implements PackageRegistrar
                     optionsClass: $plugin->optionsClass(),
                     configSectionClass: $plugin->configSectionClass(),
                 );
+
+                if ($targetOptionsClass !== null && $plugin->optionsClass() === $targetOptionsClass) {
+                    return;
+                }
             }
 
-            if ($plugin instanceof WithDiagnostics) {
+            if ($targetOptionsClass === null && $plugin instanceof WithDiagnostics) {
                 ExtensionFacetRegistrar::registerDiagnostics(
                     app: $app,
                     healthChecks: $plugin->healthChecks(),

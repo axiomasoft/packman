@@ -30,6 +30,9 @@ use WeakMap;
 #[Spi(kind: SpiKind::Call, since: '1.0')]
 final class ExtensionFacetRegistrar
 {
+    /** @var array<string, ?string> */
+    private static array $manifestCache = [];
+
     /** @param object|class-string $extension */
     public static function register(Application $app, object|string $extension, ?string $composerManifest = null): ExtensionFacetProfile
     {
@@ -183,14 +186,18 @@ final class ExtensionFacetRegistrar
     /** @param class-string $extensionClass */
     public static function discoverComposerManifest(string $extensionClass): ?string
     {
+        if (array_key_exists($extensionClass, self::$manifestCache)) {
+            return self::$manifestCache[$extensionClass];
+        }
+
         if (! class_exists($extensionClass)) {
-            return null;
+            return self::$manifestCache[$extensionClass] = null;
         }
 
         $file = new ReflectionClass($extensionClass)->getFileName();
 
         if (! is_string($file)) {
-            return null;
+            return self::$manifestCache[$extensionClass] = null;
         }
 
         $dir = dirname($file);
@@ -199,13 +206,13 @@ final class ExtensionFacetRegistrar
             $candidate = $dir.'/composer.json';
 
             if (is_file($candidate)) {
-                return $candidate;
+                return self::$manifestCache[$extensionClass] = $candidate;
             }
 
             $parent = dirname($dir);
 
             if ($parent === $dir) {
-                return null;
+                return self::$manifestCache[$extensionClass] = null;
             }
 
             $dir = $parent;

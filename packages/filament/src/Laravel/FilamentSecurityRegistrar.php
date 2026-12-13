@@ -22,6 +22,7 @@ use Override;
 use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
 use Packman\Filament\Internal\Configuration\FilamentOptions;
+use Packman\Filament\Internal\Http\DispatchPanelMiddleware;
 use Packman\Filament\Internal\Surface\FilamentContext;
 use Packman\Filament\Security\Authorization\AuthorizesActions;
 use Packman\Filament\Security\Authorization\AuthorizesExports;
@@ -31,6 +32,7 @@ use Packman\Filament\Security\Surface\RefusesSurfaceBoot;
 use Packman\Filament\Security\Surface\RefusesSurfaceCalls;
 use Packman\Filament\Security\Surface\RefusesUnverifiableDownload;
 use Packman\Foundation\Contracts\PackageRegistrar;
+use WeakMap;
 
 /**
  * Registers Filament, Livewire, export-download, and Gate::before security hooks for `packman-filament`.
@@ -38,7 +40,10 @@ use Packman\Foundation\Contracts\PackageRegistrar;
 #[Spi(kind: SpiKind::Call, since: '1.0')]
 final class FilamentSecurityRegistrar implements PackageRegistrar
 {
-    private const string PANEL_MIDDLEWARE = 'packman.panel';
+    private const string PANEL_MIDDLEWARE = DispatchPanelMiddleware::ALIAS;
+
+    /** @var WeakMap<LivewireManager, true>|null */
+    private static ?WeakMap $attached = null;
 
     #[Override]
     public function register(Application $app): void
@@ -106,15 +111,13 @@ final class FilamentSecurityRegistrar implements PackageRegistrar
 
     private static function attachLivewireHooks(LivewireManager $livewire): void
     {
-        /** @var array<int, true> $attached */
-        static $attached = [];
-        $objectId = spl_object_id($livewire);
+        self::$attached ??= new WeakMap;
 
-        if (isset($attached[$objectId])) {
+        if (isset(self::$attached[$livewire])) {
             return;
         }
 
-        $attached[$objectId] = true;
+        self::$attached[$livewire] = true;
         $livewire->listen('call', (new RefusesEditableColumns)(...));
         $livewire->listen('call', (new RefusesSurfaceCalls)(...));
         $livewire->listen('call', AuthorizesActions::beforeCall(...));
@@ -127,6 +130,7 @@ final class FilamentSecurityRegistrar implements PackageRegistrar
         }
 
         $livewire = $app->make('livewire');
+        $livewire->addPersistentMiddleware(DispatchPanelMiddleware::class);
 
         $middlewareClass = $app->make(Router::class)->getMiddleware()[self::PANEL_MIDDLEWARE] ?? null;
 

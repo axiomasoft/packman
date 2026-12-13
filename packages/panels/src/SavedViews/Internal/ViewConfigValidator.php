@@ -88,7 +88,7 @@ final class ViewConfigValidator
         $direction = is_array($sort) ? ($sort['direction'] ?? null) : null;
         $field = is_string($fieldKey) ? ($fields[$fieldKey] ?? null) : null;
 
-        if (! is_array($sort) || ! is_string($fieldKey) || $field === null || ! $field->sortable || ! in_array($direction, ['asc', 'desc'], true)) {
+        if (! is_array($sort) || ! is_string($fieldKey) || $field === null || ! $field->visible || ! $field->sortable || ! in_array($direction, ['asc', 'desc'], true)) {
             throw new InvalidArgumentException('View sort is not permitted.');
         }
     }

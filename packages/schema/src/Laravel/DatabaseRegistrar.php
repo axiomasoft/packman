@@ -15,6 +15,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Facade;
 use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
+use Packman\Config\Data\TablePrefix;
 use Packman\Foundation\Contracts\PackageRegistrar;
 use Packman\Schema\Contracts\Compiler\SchemaOwnership;
 use Packman\Schema\Contracts\Migration\ModuleMigrationBoundary;
@@ -45,8 +46,8 @@ final class DatabaseRegistrar implements PackageRegistrar
                 $config = $app->make(Repository::class);
                 $configuredPrefix = $config->get('packman.schema.table_prefix');
 
-                if (is_string($configuredPrefix)) {
-                    $prefix = $configuredPrefix;
+                if ($configuredPrefix !== null) {
+                    $prefix = TablePrefix::fromArrayValue($configuredPrefix, 'packman.schema.table_prefix')->value();
                 }
 
                 $configuredConnection = $config->get('packman.schema.connection');

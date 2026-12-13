@@ -14,11 +14,18 @@ use Packman\Errors\Enums\CoreErrorCode;
 use Packman\Errors\Exceptions\ProblemRegistryException;
 use Packman\Errors\Internal\ProblemContribution;
 use ReflectionClass;
+use WeakMap;
 
 /** Register during the owning service provider's register(), before the catalogue freezes at boot. */
 #[Spi(kind: SpiKind::Call, since: '1.0')]
 final class ProblemDefinitions
 {
+    /** @var WeakMap<Application, array<string, array{package: ?string, owner: ?string, psr4: array<string, list<string>>}>>|null */
+    private static ?WeakMap $manifestCache = null;
+
+    /** @var array<class-string, string|false> */
+    private static array $providerFiles = [];
+
     /** @param class-string<ProblemDefinitionProvider> $provider */
     public static function register(Application $app, string $composerManifest, string $provider): void
     {
@@ -32,27 +39,21 @@ final class ProblemDefinitions
             throw new ProblemRegistryException(errorCode: CoreErrorCode::RegistryFrozen, diagnostic: 'ERROR-REGISTRY-FROZEN');
         }
 
-        $manifest = json_decode((string) file_get_contents($composerManifest), true, flags: JSON_THROW_ON_ERROR);
-        $package = is_array($manifest) ? ($manifest['name'] ?? null) : null;
-        $autoload = is_array($manifest) ? ($manifest['autoload'] ?? []) : [];
-        $prefixes = is_array($autoload) ? ($autoload['psr-4'] ?? []) : [];
-        $extra = is_array($manifest) && is_array($manifest['extra'] ?? null) ? ($manifest['extra']['packman'] ?? null) : null;
-        $owner = self::resolveOwner($package, is_array($extra) ? $extra : []);
+        ['package' => $package, 'owner' => $owner, 'psr4' => $prefixes] = self::loadManifest($app, $composerManifest);
 
         $owned = false;
         $sourceRoots = [];
-        foreach (is_array($prefixes) ? $prefixes : [] as $prefix => $paths) {
-            if (! is_string($prefix) || ! str_starts_with($provider, $prefix)) {
+
+        foreach ($prefixes as $prefix => $directories) {
+            if (! str_starts_with($provider, $prefix)) {
                 continue;
             }
-            $file = new ReflectionClass($provider)->getFileName();
-            foreach ((array) $paths as $path) {
-                $directory = is_string($path) ? realpath(dirname($composerManifest).'/'.$path) : false;
 
-                if ($directory !== false) {
-                    $sourceRoots[] = $directory;
-                }
-                $owned = $owned || ($file !== false && $directory !== false && str_starts_with($file, $directory.DIRECTORY_SEPARATOR));
+            $file = self::$providerFiles[$provider] ??= new ReflectionClass($provider)->getFileName();
+
+            foreach ($directories as $directory) {
+                $sourceRoots[] = $directory;
+                $owned = $owned || ($file !== false && str_starts_with($file, $directory.DIRECTORY_SEPARATOR));
             }
         }
 
@@ -82,6 +83,83 @@ final class ProblemDefinitions
             return new ProblemContribution(owner: $owner, provider: $instance, package: $package, sourceRoots: $sourceRoots);
         });
         $app->tag([$binding], ProblemDefinitionProvider::class);
+    }
+
+    /**
+     * @return WeakMap<Application, array<string, array{package: ?string, owner: ?string, psr4: array<string, list<string>>}>>
+     */
+    private static function manifestCache(): WeakMap
+    {
+        if (! self::$manifestCache instanceof WeakMap) {
+            /** @var WeakMap<Application, array<string, array{package: ?string, owner: ?string, psr4: array<string, list<string>>}>> $map */
+            $map = new WeakMap;
+            self::$manifestCache = $map;
+        }
+
+        return self::$manifestCache;
+    }
+
+    /**
+     * @return array{package: ?string, owner: ?string, psr4: array<string, list<string>>}
+     */
+    private static function loadManifest(Application $app, string $composerManifest): array
+    {
+        $canonical = realpath($composerManifest);
+
+        if ($canonical !== false) {
+            $cache = self::manifestCache();
+            $entries = $cache->offsetExists($app) ? $cache->offsetGet($app) : [];
+
+            if (isset($entries[$canonical])) {
+                return $entries[$canonical];
+            }
+        }
+
+        $path = $canonical !== false ? $canonical : $composerManifest;
+        $manifest = json_decode((string) file_get_contents($path), true, flags: JSON_THROW_ON_ERROR);
+        $package = is_array($manifest) && is_string($manifest['name'] ?? null) ? $manifest['name'] : null;
+        $autoload = is_array($manifest) && is_array($manifest['autoload'] ?? null) ? $manifest['autoload'] : [];
+        $prefixes = is_array($autoload['psr-4'] ?? null) ? $autoload['psr-4'] : [];
+        $extra = is_array($manifest) && is_array($manifest['extra'] ?? null) && is_array($manifest['extra']['packman'] ?? null)
+            ? $manifest['extra']['packman']
+            : [];
+        $owner = self::resolveOwner($package, $extra);
+
+        $psr4 = [];
+        $manifestDir = dirname($path);
+
+        foreach ($prefixes as $prefix => $paths) {
+            if (! is_string($prefix)) {
+                continue;
+            }
+
+            $directories = [];
+
+            foreach ((array) $paths as $pathEntry) {
+                $directory = is_string($pathEntry) ? realpath($manifestDir.'/'.$pathEntry) : false;
+
+                if ($directory !== false) {
+                    $directories[] = $directory;
+                }
+            }
+
+            $psr4[$prefix] = $directories;
+        }
+
+        $parsed = [
+            'package' => $package,
+            'owner' => $owner,
+            'psr4' => $psr4,
+        ];
+
+        if ($canonical !== false) {
+            $cache = self::manifestCache();
+            $entries = $cache->offsetExists($app) ? $cache->offsetGet($app) : [];
+            $entries[$canonical] = $parsed;
+            $cache->offsetSet($app, $entries);
+        }
+
+        return $parsed;
     }
 
     /** @param array<array-key, mixed> $extra */

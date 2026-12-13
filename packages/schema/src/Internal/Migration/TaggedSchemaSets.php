@@ -36,8 +36,19 @@ final readonly class TaggedSchemaSets implements SchemaSets
             }
         }
 
-        $packages = array_unique(array_map(static fn (SchemaSet $s): string => $s->package, $declared));
-        $active = array_filter($declared, static fn (SchemaSet $s): bool => array_diff($s->requires, $packages) === []);
+        $active = $declared;
+
+        while (true) {
+            $packages = array_unique(array_map(static fn (SchemaSet $s): string => $s->package, $active));
+            $filtered = array_filter($active, static fn (SchemaSet $s): bool => array_diff($s->requires, $packages) === []);
+
+            if (count($filtered) === count($active)) {
+                break;
+            }
+
+            $active = $filtered;
+        }
+
         ksort($active, SORT_STRING);
 
         $seen = [];

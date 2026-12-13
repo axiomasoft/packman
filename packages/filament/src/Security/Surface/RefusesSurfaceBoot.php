@@ -65,7 +65,7 @@ final class RefusesSurfaceBoot extends ComponentHook
             return;
         }
 
-        abort_unless(ClassTraits::has($component, AuthorizesWidget::class), 403);
+        abort_unless(ClassTraits::keepsMethods($component, AuthorizesWidget::class, ['canView']), 403);
         abort_unless(FilamentGate::widget($component::class)->allowed(), 403);
     }
 }

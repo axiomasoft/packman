@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Packman\Filament\Security\Surface;
 
 use Filament\Pages\Page;
+use Filament\Resources\Pages\Page as ResourcePage;
 use Filament\Resources\RelationManagers\RelationManager;
 use Filament\Widgets\Widget;
 use Packman\Attributes\Internal;
@@ -51,17 +52,29 @@ final class RefusesSurfaceCalls
             return;
         }
 
-        if ((! $component instanceof Widget && ! $component instanceof Page) || FilamentContext::serving()?->enforced() !== true) {
+        $context = FilamentContext::serving();
+
+        if ($context?->enforced() !== true) {
             return;
         }
 
-        if ($component instanceof Widget && ClassTraits::has($component, AuthorizesWidget::class)) {
+        if ($component instanceof Widget) {
+            if ($context->excludes('widgets', $component::class)) {
+                return;
+            }
+
+            abort_unless(ClassTraits::keepsMethods($component, AuthorizesWidget::class, ['canView']), 403);
             abort_unless(FilamentGate::widget($component::class)->allowed(), 403);
 
             return;
         }
 
-        if ($component instanceof Page && ClassTraits::has($component, AuthorizesPage::class)) {
+        if ($component instanceof Page && ! $component instanceof ResourcePage) {
+            if ($context->excludes('pages', $component::class)) {
+                return;
+            }
+
+            abort_unless(ClassTraits::keepsMethods($component, AuthorizesPage::class, ['canAccess']), 403);
             abort_unless(FilamentGate::page($component::class)->allowed(), 403);
         }
     }

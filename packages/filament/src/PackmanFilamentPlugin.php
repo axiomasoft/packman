@@ -19,6 +19,8 @@ use Filament\Resources\RelationManagers\RelationGroup;
 use Filament\Resources\RelationManagers\RelationManager;
 use Filament\Resources\RelationManagers\RelationManagerConfiguration;
 use Filament\Resources\Resource;
+use Filament\Support\Components\ComponentManager;
+use Filament\Support\Components\Contracts\ScopedComponentManager;
 use Filament\Widgets\Widget;
 use Filament\Widgets\WidgetConfiguration;
 use Illuminate\Auth\Access\Response;
@@ -34,10 +36,12 @@ use Packman\Filament\Concerns\Authorization\AuthorizesWidget;
 use Packman\Filament\Contracts\FilamentPanelPlugin;
 use Packman\Filament\Exceptions\Binding\InvalidBindingStateException;
 use Packman\Filament\Internal\Configuration\FilamentOptions;
+use Packman\Filament\Internal\Http\DispatchPanelMiddleware;
 use Packman\Filament\Internal\Reflection\ClassTraits;
 use Packman\Filament\Internal\Surface\FilamentContext;
 use Packman\Filament\Security\Authorization\FilamentGate;
 use Packman\Panels\Contracts\Registry\PanelRegistry;
+use WeakMap;
 
 /**
  * Connects a Filament panel to Packman surface enforcement, admission middleware, and toggleable resources.
@@ -47,7 +51,8 @@ final class PackmanFilamentPlugin implements FilamentPanelPlugin
 {
     public const string ID = 'packman';
 
-    private const string PANEL_MIDDLEWARE = 'packman.panel';
+    /** @var WeakMap<ScopedComponentManager, true>|null */
+    private static ?WeakMap $configuredManagers = null;
 
     private ?string $guardPanel;
 
@@ -271,8 +276,18 @@ final class PackmanFilamentPlugin implements FilamentPanelPlugin
         $this->middlewareWithTenancy = $panel->hasTenancy();
         $middleware = $this->persistentMiddleware;
 
-        if ($this->guardPanel !== null && resolve('router')->getMiddleware() !== [] && array_key_exists(self::PANEL_MIDDLEWARE, resolve('router')->getMiddleware())) {
-            $middleware[] = self::PANEL_MIDDLEWARE.':'.$this->guardPanel;
+        if ($this->guardPanel !== null) {
+            $alias = DispatchPanelMiddleware::ALIAS.':'.$this->guardPanel;
+            $existing = array_merge(
+                $middleware,
+                $this->middlewareWithTenancy ? $panel->getTenantMiddleware() : $panel->getAuthMiddleware(),
+            );
+
+            if (! in_array($alias, $existing, true)) {
+                $middleware[] = self::hasPanelMiddlewareAlias()
+                    ? $alias
+                    : DispatchPanelMiddleware::class.':'.$this->guardPanel;
+            }
         }
 
         if ($middleware !== []) {
@@ -301,21 +316,42 @@ final class PackmanFilamentPlugin implements FilamentPanelPlugin
             );
         }
 
-        if ($this->guardPanel !== null && app()->bound(PanelRegistry::class)) {
+        $context = FilamentContext::of($panel);
+        $effectivePlugin = $context instanceof FilamentContext ? $context->plugin : $this;
+
+        if (app()->bound(PanelRegistry::class)) {
             $registry = resolve(PanelRegistry::class);
 
-            if ($registry->isFrozen() && $registry->find($this->guardPanel) === null) {
-                throw InvalidBindingStateException::invalidConfiguration(
-                    'Filament panel "'.$panel->getId().'" references unknown guard panel "'.$this->guardPanel.'".',
-                );
+            if ($registry->isFrozen()) {
+                $guardPanels = array_values(array_unique(array_filter(
+                    [$this->guardPanel, $effectivePlugin->getGuardPanel()],
+                    is_string(...),
+                )));
+
+                foreach ($guardPanels as $guardPanel) {
+                    if ($registry->find($guardPanel) === null) {
+                        throw InvalidBindingStateException::invalidConfiguration(
+                            'Filament panel "'.$panel->getId().'" references unknown guard panel "'.$guardPanel.'".',
+                        );
+                    }
+                }
             }
         }
 
-        if ($this->enforce) {
-            self::assertPanelSurfacesAuthorized($panel, $this->exclude);
+        if ($effectivePlugin->isEnforced()) {
+            self::assertPanelSurfacesAuthorized($panel, $effectivePlugin->getExclude());
         }
 
         self::authorizeRecordsOfActions();
+    }
+
+    private static function hasPanelMiddlewareAlias(): bool
+    {
+        if (! app()->bound('router')) {
+            return false;
+        }
+
+        return array_key_exists(DispatchPanelMiddleware::ALIAS, resolve('router')->getMiddleware());
     }
 
     /**
@@ -395,7 +431,20 @@ final class PackmanFilamentPlugin implements FilamentPanelPlugin
 
     private static function authorizeRecordsOfActions(): void
     {
+        $manager = ComponentManager::resolve();
+        self::$configuredManagers ??= new WeakMap;
+
+        if (isset(self::$configuredManagers[$manager])) {
+            return;
+        }
+
+        self::$configuredManagers[$manager] = true;
+
         BulkAction::configureUsing(static function (BulkAction $action): void {
+            if (FilamentContext::serving()?->enforced() !== true) {
+                return;
+            }
+
             $ability = match (true) {
                 $action instanceof DeleteBulkAction => 'delete',
                 $action instanceof ForceDeleteBulkAction => 'force_delete',
@@ -429,6 +478,10 @@ final class PackmanFilamentPlugin implements FilamentPanelPlugin
         });
 
         $visible = static function (AttachAction|AssociateAction $action): void {
+            if (FilamentContext::serving()?->enforced() !== true) {
+                return;
+            }
+
             $action->recordSelectOptionsQuery(static function (Builder $query) use ($action): Builder {
                 $context = FilamentContext::serving();
                 $resource = FilamentContext::resourceOf($action->getLivewire());

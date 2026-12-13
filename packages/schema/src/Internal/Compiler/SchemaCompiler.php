@@ -36,7 +36,7 @@ final class SchemaCompiler
         foreach ($components as $component) {
             $id = $component->id();
 
-            if (preg_match(SchemaNames::COMPONENT_ID, $id) !== 1) {
+            if (preg_match(SchemaNames::COMPONENT_ID.'D', $id) !== 1) {
                 $problems[] = "component id [{$id}] must match ".SchemaNames::COMPONENT_ID;
 
                 continue;
@@ -51,7 +51,7 @@ final class SchemaCompiler
             $tables = $component->tables();
 
             foreach ($tables as $table) {
-                if (preg_match(SchemaNames::LOGICAL_TABLE, $table) !== 1) {
+                if (preg_match(SchemaNames::LOGICAL_TABLE.'D', $table) !== 1) {
                     $problems[] = "component [{$id}]: logical table [{$table}] must match ".SchemaNames::LOGICAL_TABLE;
                 } elseif (isset($tableOwner[$table])) {
                     $problems[] = "logical table [{$table}] is declared by [{$tableOwner[$table]}] and [{$id}]";

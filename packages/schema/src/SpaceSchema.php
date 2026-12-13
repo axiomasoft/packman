@@ -17,6 +17,7 @@ use Packman\Schema\Internal\Contracts\SchemaWriter;
 use Packman\Schema\Internal\Data\SchemaObject;
 use Packman\Schema\Internal\Services\SchemaNames;
 use Packman\Schema\Internal\Services\Values;
+use Throwable;
 
 /**
  * Everything a schema step may use: the space's naming, key shapes and a DDL sink. The column shapes produced here are
@@ -29,8 +30,11 @@ final class SpaceSchema
 
     public const string TRIGGER = 'trigger';
 
-    /** @var array<string, true> */
+    /** @var array<string, string> */
     private array $named = [];
+
+    /** @var array<string, true> */
+    private array $blueprintNamed = [];
 
     /** @var list<SchemaObject> */
     private array $pending = [];
@@ -97,22 +101,49 @@ final class SpaceSchema
     public function create(string $logical, Closure $define): void
     {
         $this->assertOwned($logical);
-        $this->writer->create($this->space->table($logical), fn (Blueprint $table) => $this->define($table, $define));
-        $this->flush();
+        $namedSnapshot = $this->named;
+
+        try {
+            $this->writer->create($this->space->table($logical), fn (Blueprint $table) => $this->define($table, $define));
+            $this->flush();
+        } catch (Throwable $exception) {
+            $this->named = $namedSnapshot;
+
+            throw $exception;
+        } finally {
+            $this->pending = [];
+            $this->blueprintNamed = [];
+        }
     }
 
     /** @param  Closure(Blueprint): void  $define */
     public function alter(string $logical, Closure $define): void
     {
         $this->assertOwned($logical);
-        $this->writer->alter($this->space->table($logical), fn (Blueprint $table) => $this->define($table, $define));
-        $this->flush();
+        $namedSnapshot = $this->named;
+
+        try {
+            $this->writer->alter($this->space->table($logical), fn (Blueprint $table) => $this->define($table, $define));
+            $this->flush();
+        } catch (Throwable $exception) {
+            $this->named = $namedSnapshot;
+
+            throw $exception;
+        } finally {
+            $this->pending = [];
+            $this->blueprintNamed = [];
+        }
     }
 
     public function drop(string $logical): void
     {
         $this->assertOwned($logical);
-        $this->writer->drop($this->space->table($logical));
+        $physical = $this->space->table($logical);
+        $this->writer->drop($physical);
+        $this->named = array_filter(
+            $this->named,
+            static fn (string $table): bool => $table !== $physical,
+        );
     }
 
     /** Primary key column of the space's id strategy. Must be the first call in create(). */
@@ -217,7 +248,7 @@ final class SpaceSchema
     public function checkIn(Blueprint $table, string $column, array $values): void
     {
         foreach ($values as $value) {
-            if (preg_match('/^[a-z0-9_.:-]+$/', $value) !== 1) {
+            if (preg_match('/\A[a-z0-9_.:-]+\z/', $value) !== 1) {
                 throw new LogicException("CHECK literal [{$value}] must match ^[a-z0-9_.:-]+\$.");
             }
         }
@@ -229,14 +260,20 @@ final class SpaceSchema
     public function object(string $kind, string $name, string $logical, string $up, string $down): void
     {
         $this->assertOwned($logical);
-        $this->pending[] = new SchemaObject($kind, $name, $this->space->table($logical), '', $up, $down);
-        $this->flush();
+
+        try {
+            $this->pending[] = new SchemaObject($kind, $name, $this->space->table($logical), '', $up, $down);
+            $this->flush();
+        } finally {
+            $this->pending = [];
+        }
     }
 
     public function dropObject(string $kind, string $name, string $logical, string $down): void
     {
         $this->assertOwned($logical);
         $this->writer->dropObject(new SchemaObject($kind, $name, $this->space->table($logical), '', '', $down));
+        unset($this->named[$name]);
     }
 
     /** @param  Closure(Connection): void  $work */
@@ -254,6 +291,7 @@ final class SpaceSchema
     /** @param  Closure(Blueprint): void  $define */
     private function define(Blueprint $table, Closure $define): void
     {
+        $this->blueprintNamed = [];
         $define($table);
 
         foreach ($table->getColumns() as $column) {
@@ -276,12 +314,19 @@ final class SpaceSchema
         }
 
         $commands = array_filter($table->getCommands(), static fn (object $command): bool => ! $command instanceof ColumnDefinition);
+        $dropped = [];
 
         foreach ($commands as $command) {
             $commandName = Values::string($command->get('name'));
             $indexName = Values::string($command->get('index'));
 
-            if (in_array($commandName, ['index', 'unique', 'foreign'], true) && ! isset($this->named[$indexName])) {
+            if (in_array($commandName, ['dropIndex', 'dropUnique', 'dropForeign'], true) && $indexName !== '') {
+                $dropped[] = $indexName;
+
+                continue;
+            }
+
+            if (in_array($commandName, ['index', 'unique', 'foreign'], true) && ! isset($this->blueprintNamed[$indexName])) {
                 throw new LogicException("[{$table->getTable()}] {$commandName} [{$indexName}] must be declared through SpaceSchema::{$commandName}().");
             }
 
@@ -311,23 +356,54 @@ final class SpaceSchema
                 throw new LogicException("[{$table->getTable()}] foreign key [{$indexName}] columns (".implode(', ', $columns).') lead no index.');
             }
         }
+
+        foreach ($dropped as $droppedName) {
+            if (! isset($this->blueprintNamed[$droppedName])) {
+                unset($this->named[$droppedName]);
+            }
+        }
     }
 
     private function register(Blueprint $table, string $suffix): string
     {
         $name = SchemaNames::identifier($this->space->connectionPrefix.$table->getTable(), $suffix);
-        $this->named[$name] = true;
+
+        if (isset($this->named[$name]) && (isset($this->blueprintNamed[$name]) || ! self::blueprintDrops($table, $name))) {
+            throw new LogicException("[{$table->getTable()}] duplicate schema object name [{$name}] for suffix [{$suffix}].");
+        }
+
+        $this->named[$name] = $table->getTable();
+        $this->blueprintNamed[$name] = true;
 
         return $name;
     }
 
-    private function flush(): void
+    private static function blueprintDrops(Blueprint $table, string $name): bool
     {
-        foreach ($this->pending as $object) {
-            $this->writer->createObject($object);
+        foreach ($table->getCommands() as $command) {
+            if ($command instanceof ColumnDefinition) {
+                continue;
+            }
+
+            if (
+                in_array(Values::string($command->get('name')), ['dropIndex', 'dropUnique', 'dropForeign'], true)
+                && Values::string($command->get('index')) === $name
+            ) {
+                return true;
+            }
         }
 
+        return false;
+    }
+
+    private function flush(): void
+    {
+        $pending = $this->pending;
         $this->pending = [];
+
+        foreach ($pending as $object) {
+            $this->writer->createObject($object);
+        }
     }
 
     private function assertOwned(string $logical): void
