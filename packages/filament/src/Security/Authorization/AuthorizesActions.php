@@ -22,6 +22,7 @@ use Filament\Actions\ExportBulkAction;
 use Filament\Actions\ForceDeleteBulkAction;
 use Filament\Actions\ReplicateAction;
 use Filament\Actions\RestoreBulkAction;
+use Filament\Pages\SimplePage;
 use Filament\Resources\Pages\Page as ResourcePage;
 use Filament\Resources\RelationManagers\RelationManager;
 use Filament\Resources\Resource as FilamentResource;
@@ -59,6 +60,13 @@ final class AuthorizesActions
 
             if ($resource === null) {
                 if ($livewire instanceof Widget && $context->excludes('widgets', $livewire::class)) {
+                    return $otherwise ?? Response::allow();
+                }
+
+                // Filament's guest and account pages (login, registration, password reset, email verification,
+                // multi-factor challenge) are SimplePages: they have no resource and are public by design, so the
+                // fail-closed default would hide their only submit action. Every other resource-less component stays denied.
+                if ($livewire instanceof SimplePage) {
                     return $otherwise ?? Response::allow();
                 }
 

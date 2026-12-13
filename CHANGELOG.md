@@ -4,6 +4,7 @@ All notable changes to `axiomasoft/packman-monorepo` will be documented in this 
 
 ## Unreleased
 
+- Allow Filament actions on SimplePages (login, registration, password reset, email verification, multi-factor challenge) in an enforced panel. These guest pages have no resource, and the fail-closed default hid their submit action. Other resource-less components and widgets stay denied.
 - Filament checks admission against the same current tenant before and after the callback. A configured resolver returning null or throwing ScopeUnavailableException now denies admission. Return an explicit global scope for central access. Hosts without a resolver retain the global default.
 
 - Keep application bindings and combine tagged module and panel admission policies. New module activations require an explicit policy. Existing activations remain readable. Hosts using the previous permissive default must register a `ModuleActivationGate` implementation before enabling another module.
