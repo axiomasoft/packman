@@ -22,7 +22,6 @@ use Filament\Actions\ExportBulkAction;
 use Filament\Actions\ForceDeleteBulkAction;
 use Filament\Actions\ReplicateAction;
 use Filament\Actions\RestoreBulkAction;
-use Filament\Pages\SimplePage;
 use Filament\Resources\Pages\Page as ResourcePage;
 use Filament\Resources\RelationManagers\RelationManager;
 use Filament\Resources\Resource as FilamentResource;
@@ -63,14 +62,11 @@ final class AuthorizesActions
                     return $otherwise ?? Response::allow();
                 }
 
-                // Filament's guest and account pages (login, registration, password reset, email verification,
-                // multi-factor challenge) are SimplePages: they have no resource and are public by design, so the
-                // fail-closed default would hide their only submit action. Every other resource-less component stays denied.
-                if ($livewire instanceof SimplePage) {
-                    return $otherwise ?? Response::allow();
-                }
-
-                return $otherwise ?? Response::deny();
+                // Same rule as AzGuard's AuthorizesActions. A resource-less component is a Page (boot-gated by
+                // RefusesSurfaceBoot), a SimplePage such as login (public by design), or a page of a resource that
+                // another plugin registers without AuthorizesResource (gated by that resource's canX()). Only a
+                // widget table has no gate of its own, so only a widget falls back to deny.
+                return $otherwise ?? ($livewire instanceof Widget ? Response::deny() : Response::allow());
             }
 
             if (self::changesRelation($action) || (self::writesOwnerRow($action) && FilamentContext::ownerOf($livewire) !== null)) {
