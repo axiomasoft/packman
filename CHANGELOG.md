@@ -4,6 +4,7 @@ All notable changes to `axiomasoft/packman-monorepo` will be documented in this 
 
 ## Unreleased
 
+- Resource-less Filament components in an enforced panel follow the same rule as AzGuard: actions are allowed unless Filament's own default refuses them, and only widgets the panel does not exclude stay denied. This covers SimplePages such as login, boot-gated Pages, and pages of resources registered by other plugins without `AuthorizesResource`, which are gated by their own `canX()` (for example ControLlm). The fail-closed default hid their submit, cancel and repeater actions.
 - Filament checks admission against the same current tenant before and after the callback. A configured resolver returning null or throwing ScopeUnavailableException now denies admission. Return an explicit global scope for central access. Hosts without a resolver retain the global default.
 
 - Keep application bindings and combine tagged module and panel admission policies. New module activations require an explicit policy. Existing activations remain readable. Hosts using the previous permissive default must register a `ModuleActivationGate` implementation before enabling another module.

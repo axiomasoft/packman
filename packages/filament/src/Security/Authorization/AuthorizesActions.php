@@ -62,7 +62,11 @@ final class AuthorizesActions
                     return $otherwise ?? Response::allow();
                 }
 
-                return $otherwise ?? Response::deny();
+                // Same rule as AzGuard's AuthorizesActions. A resource-less component is a Page (boot-gated by
+                // RefusesSurfaceBoot), a SimplePage such as login (public by design), or a page of a resource that
+                // another plugin registers without AuthorizesResource (gated by that resource's canX()). Only a
+                // widget table has no gate of its own, so only a widget falls back to deny.
+                return $otherwise ?? ($livewire instanceof Widget ? Response::deny() : Response::allow());
             }
 
             if (self::changesRelation($action) || (self::writesOwnerRow($action) && FilamentContext::ownerOf($livewire) !== null)) {

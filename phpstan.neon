@@ -34,3 +34,11 @@ parameters:
     checkModelProperties: true
     checkPhpDocMissingReturn: true
     reportUnmatchedIgnoredErrors: true
+    ignoreErrors:
+        # packman-filament requires packman-panels ^0.1 and keeps a fallback for installs older than 0.1.4,
+        # which lack TenantMode::accepts(). Inside this monorepo the method always exists, so PHPStan
+        # reports the compatibility check as always true. Remove with the fallback once the requirement is ^0.1.4.
+        -
+            identifier: function.alreadyNarrowedType
+            path: packages/filament/src/Internal/Surface/DefaultFilamentSurfaceGate.php
+            count: 1
