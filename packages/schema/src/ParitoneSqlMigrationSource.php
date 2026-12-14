@@ -49,32 +49,24 @@ final readonly class ParitoneSqlMigrationSource
         try {
             $decoded = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
         } catch (JsonException $e) {
-            self::fail("Paritone manifest invalid JSON: {$e->getMessage()}.");
+            throw InvalidSchemaException::fromProblems(["Paritone manifest invalid JSON: {$e->getMessage()}."]);
         }
 
         self::ensure(is_array($decoded), 'Paritone manifest root must be a JSON object.');
-        $keys = array_keys($decoded);
-        $missing = array_diff(self::REQUIRED_KEYS, $keys);
-        $unknown = array_diff($keys, self::REQUIRED_KEYS);
-        self::ensure($missing === [], 'Paritone manifest missing required keys: '.implode(', ', $missing).'.');
-        self::ensure($unknown === [], 'Paritone manifest contains unknown keys: '.implode(', ', $unknown).'.');
+        self::ensure(($missing = array_diff(self::REQUIRED_KEYS, array_keys($decoded))) === [], 'Paritone manifest missing required keys: '.implode(', ', $missing).'.');
+        self::ensure(($unknown = array_diff(array_keys($decoded), self::REQUIRED_KEYS)) === [], 'Paritone manifest contains unknown keys: '.implode(', ', $unknown).'.');
         self::ensure($decoded['format'] === self::FORMAT, 'Paritone manifest format must be "paritone-migrations.v1".');
         self::ensure($decoded['dialect'] === self::DIALECT_PG19, 'Paritone manifest dialect must be "pg19" for PHP migrations.');
-
-        $package = self::matchString($decoded['package_name'], '/\A[a-z][a-z0-9_\/-]*\z/', 'package_name');
+        self::ensure(is_string($decoded['owner_runtime']) && in_array($decoded['owner_runtime'], ['php', 'rust', 'shared_read'], true), 'Paritone manifest owner_runtime must be one of: php, rust, shared_read.');
         $namespace = self::matchString($decoded['schema_namespace'], '/\A[a-z][a-z0-9_]{0,62}\z/', 'schema_namespace');
-        $prefixes = self::validatePrefixes($decoded['owned_prefixes']);
-        $runtime = $decoded['owner_runtime'];
-        self::ensure(is_string($runtime) && in_array($runtime, ['php', 'rust', 'shared_read'], true), 'Paritone manifest owner_runtime must be one of: php, rust, shared_read.');
-        $minReader = self::matchString($decoded['min_reader_version'], '/\A.+\z/s', 'min_reader_version');
-        $minWriter = self::matchString($decoded['min_writer_version'], '/\A.+\z/s', 'min_writer_version');
         $sqlDir = rtrim($sqlDirectory ?? dirname($resolved).'/'.self::DIALECT_PG19, '/\\');
         self::ensure(is_dir($sqlDir), "Paritone SQL directory does not exist: {$sqlDir}.");
 
         return new self([
-            'format' => self::FORMAT, 'package_name' => $package, 'schema_namespace' => $namespace, 'dialect' => self::DIALECT_PG19,
-            'owned_prefixes' => $prefixes, 'owner_runtime' => $runtime, 'min_reader_version' => $minReader,
-            'min_writer_version' => $minWriter, 'manifest_path' => $resolved, 'sql_directory' => $sqlDir,
+            'format' => self::FORMAT, 'package_name' => self::matchString($decoded['package_name'], '/\A[a-z][a-z0-9_\/-]*\z/', 'package_name'),
+            'schema_namespace' => $namespace, 'dialect' => self::DIALECT_PG19, 'owned_prefixes' => self::validatePrefixes($decoded['owned_prefixes']),
+            'owner_runtime' => $decoded['owner_runtime'], 'min_reader_version' => self::matchString($decoded['min_reader_version'], '/\A.+\z/s', 'min_reader_version'),
+            'min_writer_version' => self::matchString($decoded['min_writer_version'], '/\A.+\z/s', 'min_writer_version'), 'manifest_path' => $resolved, 'sql_directory' => $sqlDir,
         ], self::loadSteps($decoded['migrations'], $sqlDir, $namespace));
     }
 
@@ -84,11 +76,7 @@ final readonly class ParitoneSqlMigrationSource
         return $this->metadata;
     }
 
-    /**
-     * Re-verifies every SQL file's SHA-256 on disk and returns ordered steps ready for a migrator.
-     *
-     * @return non-empty-list<ParitoneStep>
-     */
+    /** @return non-empty-list<ParitoneStep> */
     public function migrations(): array
     {
         foreach ($this->steps as $step) {
@@ -98,21 +86,25 @@ final readonly class ParitoneSqlMigrationSource
         return $this->steps;
     }
 
-    /**
-     * Verifies PG19 + SQL SHA-256 digests, applies pending steps, and records them in `ax_schema_migrations`.
-     *
-     * @return list<int>
-     */
+    /** @return list<int> */
     public function apply(Connection|PDO $connection): array
     {
         $pdo = $connection instanceof Connection ? $connection->getPdo() : $connection;
-        self::assertPg19($pdo);
+        self::ensure($pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'pgsql', 'Paritone SQL migrations require a PostgreSQL 19+ connection.');
+        $versionNum = self::queryScalar($pdo, "SELECT current_setting('server_version_num')::int");
+        self::ensure(is_numeric($versionNum) && (int) $versionNum >= self::MIN_PG19_VERSION_NUM, sprintf('Paritone SQL migrations require PostgreSQL 19+ (server_version_num >= %d).', self::MIN_PG19_VERSION_NUM));
+
         $steps = $this->migrations();
+        $originalSearchPath = self::queryScalar($pdo, "SELECT current_setting('search_path')");
+        self::ensure(is_string($originalSearchPath), 'Unable to read PostgreSQL session search_path.');
+
         $pdo->exec(self::HISTORY_DDL);
+        $historyTable = self::queryScalar($pdo, "SELECT format('%I.%I', n.nspname, c.relname) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = to_regclass('ax_schema_migrations')");
+        self::ensure(is_string($historyTable) && $historyTable !== '', 'Unable to resolve ax_schema_migrations table location.');
 
         $ns = $this->metadata['schema_namespace'];
         $pkg = $this->metadata['package_name'];
-        $history = $pdo->prepare("SELECT version, sha256, rendered_sha256 FROM ax_schema_migrations WHERE schema_namespace = ? AND package_name = ? AND dialect = 'pg19' ORDER BY length(version), version");
+        $history = $pdo->prepare("SELECT version, sha256, rendered_sha256 FROM {$historyTable} WHERE schema_namespace = ? AND package_name = ? AND dialect = 'pg19' ORDER BY length(version), version");
         $history->execute([$ns, $pkg]);
         $seen = 0;
 
@@ -121,13 +113,14 @@ final readonly class ParitoneSqlMigrationSource
             self::ensure($step !== null && is_array($row) && $row === [(string) $step['version'], $step['sha256'], $step['rendered_sha256']], 'RECONCILIATION_REQUIRED: Applied ax_schema_migrations history does not match manifest.');
         }
 
-        $record = $pdo->prepare("INSERT INTO ax_schema_migrations (schema_namespace, package_name, dialect, version, sha256, rendered_sha256, owner_runtime, min_reader_version, min_writer_version, adoption_source) VALUES (?, ?, 'pg19', ?, ?, ?, ?, ?, ?, ?)");
-        $setPath = $pdo->prepare("SELECT set_config('search_path', quote_ident(?) || ',public', ?)");
-        $resetPath = $pdo->prepare("SELECT set_config('search_path', 'public', false)");
+        $record = $pdo->prepare("INSERT INTO {$historyTable} (schema_namespace, package_name, dialect, version, sha256, rendered_sha256, owner_runtime, min_reader_version, min_writer_version, adoption_source) VALUES (?, ?, 'pg19', ?, ?, ?, ?, ?, ?, ?)");
+        $setMigrationPath = $pdo->prepare("SELECT set_config('search_path', quote_ident(?) || ',public', ?)");
+        $restorePath = $pdo->prepare("SELECT set_config('search_path', ?, ?)");
         $applied = [];
 
         foreach (array_slice($steps, $seen) as $step) {
             $tx = ! $step['concurrently'];
+            $failed = false;
 
             if ($tx) {
                 $pdo->beginTransaction();
@@ -140,9 +133,9 @@ final readonly class ParitoneSqlMigrationSource
                     $fp = $fpStmt->fetchColumn();
                     self::ensure(is_string($fp) && hash_equals($step['baseline'], $fp), 'RECONCILIATION_REQUIRED: Live PG19 fingerprint does not match manifest baseline.');
                 } else {
-                    $setPath->execute([$ns, $tx ? 'true' : 'false']);
+                    $setMigrationPath->execute([$ns, $tx ? 'true' : 'false']);
                     $pdo->exec($step['sql']);
-                    $resetPath->execute();
+                    $restorePath->execute([$originalSearchPath, $tx ? 'true' : 'false']);
                 }
 
                 $record->execute([$ns, $pkg, (string) $step['version'], $step['sha256'], $step['rendered_sha256'], $this->metadata['owner_runtime'], $this->metadata['min_reader_version'], $this->metadata['min_writer_version'], $step['baseline'] !== null ? 'baseline' : 'executed']);
@@ -151,11 +144,23 @@ final readonly class ParitoneSqlMigrationSource
                     $pdo->commit();
                 }
             } catch (Throwable $e) {
+                $failed = true;
+
                 if ($tx && $pdo->inTransaction()) {
                     $pdo->rollBack();
                 }
 
                 throw $e;
+            } finally {
+                if (! $pdo->inTransaction()) {
+                    try {
+                        $restorePath->execute([$originalSearchPath, 'false']);
+                    } catch (Throwable $restoreError) {
+                        if (! $failed) {
+                            throw $restoreError;
+                        }
+                    }
+                }
             }
 
             $applied[] = $step['version'];
@@ -164,12 +169,11 @@ final readonly class ParitoneSqlMigrationSource
         return $applied;
     }
 
-    private static function assertPg19(PDO $pdo): void
+    private static function queryScalar(PDO $pdo, string $sql): mixed
     {
-        self::ensure($pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'pgsql', 'Paritone SQL migrations require a PostgreSQL 19+ connection.');
-        $stmt = $pdo->query("SELECT current_setting('server_version_num')::int");
-        $versionNum = $stmt !== false ? $stmt->fetchColumn() : false;
-        self::ensure(is_numeric($versionNum) && (int) $versionNum >= self::MIN_PG19_VERSION_NUM, sprintf('Paritone SQL migrations require PostgreSQL 19+ (server_version_num >= %d).', self::MIN_PG19_VERSION_NUM));
+        $stmt = $pdo->query($sql);
+
+        return $stmt !== false ? $stmt->fetchColumn() : false;
     }
 
     /** @return non-empty-list<string> */
@@ -200,22 +204,16 @@ final readonly class ParitoneSqlMigrationSource
 
         foreach ($rawMigrations as $entry) {
             self::ensure(is_array($entry) && array_diff(array_keys($entry), ['version', 'file', 'sha256', 'baseline', 'concurrently']) === [], 'Paritone manifest migration entry has invalid structure or unknown keys.');
-            $version = $entry['version'] ?? null;
-            self::ensure(is_int($version) && $version > $previous && $version <= self::MAX_SAFE_VERSION, 'Paritone manifest migration versions must be strictly increasing positive integers.');
+            self::ensure(is_int($version = $entry['version'] ?? null) && $version > $previous && $version <= self::MAX_SAFE_VERSION, 'Paritone manifest migration versions must be strictly increasing positive integers.');
             $previous = $version;
-
             $file = self::matchString($entry['file'] ?? null, '/\A[a-zA-Z0-9_-]+\.sql\z/', 'migrations[].file');
             $sha256 = self::matchString($entry['sha256'] ?? null, '/\A[a-f0-9]{64}\z/', 'migrations[].sha256');
             $hasBaseline = array_key_exists('baseline', $entry);
             $hasConcurrently = array_key_exists('concurrently', $entry);
             self::ensure(! $hasBaseline || ! $hasConcurrently, "Paritone migration {$file} cannot declare both baseline and concurrently.");
-
             $baseline = $hasBaseline ? self::matchString($entry['baseline'], '/\A[a-f0-9]{64}\z/', 'migrations[].baseline') : null;
-            $concurrently = $hasConcurrently ? $entry['concurrently'] : false;
-            self::ensure(is_bool($concurrently), "Paritone migration {$file} concurrently flag must be boolean.");
-
-            $path = $sqlDir.'/'.$file;
-            $rendered = str_replace('__SCHEMA__', $namespace, self::readAndVerifySql($path, $file, $sha256));
+            self::ensure(is_bool($concurrently = $hasConcurrently ? $entry['concurrently'] : false), "Paritone migration {$file} concurrently flag must be boolean.");
+            $rendered = str_replace('__SCHEMA__', $namespace, self::readAndVerifySql($path = $sqlDir.'/'.$file, $file, $sha256));
             self::ensure(! $concurrently || preg_match('/\ACREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+[^;]+;?\z/is', trim($rendered)) === 1, "Paritone migration {$file} with concurrently=true must contain a single CREATE INDEX CONCURRENTLY statement.");
             $steps[] = ['version' => $version, 'file' => $file, 'path' => $path, 'sha256' => $sha256, 'rendered_sha256' => hash('sha256', $rendered), 'sql' => $rendered, 'baseline' => $baseline, 'concurrently' => $concurrently];
         }
@@ -245,12 +243,7 @@ final readonly class ParitoneSqlMigrationSource
     private static function ensure(bool $condition, string $message): void
     {
         if (! $condition) {
-            self::fail($message);
+            throw InvalidSchemaException::fromProblems([$message]);
         }
-    }
-
-    private static function fail(string $message): never
-    {
-        throw InvalidSchemaException::fromProblems([$message]);
     }
 }
