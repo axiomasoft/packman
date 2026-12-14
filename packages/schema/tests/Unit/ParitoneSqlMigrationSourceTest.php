@@ -148,7 +148,7 @@ final class ParitoneSqlMigrationSourceTest extends TestCase
             self::assertSame([1, 2], $source->apply($pdo));
             self::assertSame('tenant_meta, public', $pdo->query("SELECT current_setting('search_path')")->fetchColumn());
             self::assertSame(['1', '2'], $pdo->query("SELECT version FROM tenant_meta.ax_schema_migrations WHERE schema_namespace = 'paritone_sp' ORDER BY version")->fetchAll(PDO::FETCH_COLUMN));
-            self::assertSame(0, (int) $pdo->query("SELECT count(*) FROM public.ax_schema_migrations WHERE schema_namespace = 'paritone_sp'")->fetchColumn());
+            self::assertSame(0, $pdo->query("SELECT to_regclass('public.ax_schema_migrations')")->fetchColumn() === null ? 0 : (int) $pdo->query("SELECT count(*) FROM public.ax_schema_migrations WHERE schema_namespace = 'paritone_sp'")->fetchColumn());
             self::assertSame([], $source->apply($pdo));
             self::assertSame('tenant_meta, public', $pdo->query("SELECT current_setting('search_path')")->fetchColumn());
 
