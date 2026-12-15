@@ -1,4 +1,4 @@
-.PHONY: install lint lint-check analyse refactor refactor-check gate php-api error-codes config-schema ai-sync security-audit test test-parallel test-pg test-arch fixtures ci
+.PHONY: install lint lint-check analyse refactor refactor-check gate php-api error-codes config-schema ai-sync security-audit test test-parallel test-pg test-pg19 test-arch fixtures ci
 
 PHP84 := ./bin/php84
 COMPOSER := $(PHP84) composer
@@ -48,6 +48,9 @@ test-parallel:
 test-pg:
 	$(COMPOSER) test:pg
 
+test-pg19:
+	$(COMPOSER) test:pg19
+
 test-arch:
 	$(COMPOSER) test:arch
 
@@ -64,4 +67,4 @@ fixtures:
 		fi; \
 	done
 
-ci: lint-check analyse refactor-check gate php-api error-codes config-schema ai-sync security-audit test test-pg fixtures
+ci: lint-check analyse refactor-check gate php-api error-codes config-schema ai-sync security-audit test test-pg test-pg19 fixtures

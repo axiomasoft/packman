@@ -129,7 +129,7 @@ final class PanelsBindingsRegistrar implements PackageRegistrar
     {
         $providerTag = $app->make(PanelsOptions::class)->providerTag;
 
-        if ($providerTag === PanelProvider::class) {
+        if ($providerTag === PanelProvider::class || ! $app instanceof LaravelContainer) {
             return;
         }
 

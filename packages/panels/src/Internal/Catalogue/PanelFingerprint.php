@@ -50,7 +50,7 @@ final class PanelFingerprint
         $entryKey = match (true) {
             $entry === null => null,
             is_string($entry) => $entry,
-            $entry instanceof BackedEnum => $entry::class.'::'.$entry->name.'='.(string) $entry->value,
+            $entry instanceof BackedEnum => $entry::class.'::'.$entry->name.'='.$entry->value,
             default => $entry::class.'::'.$entry->name,
         };
 

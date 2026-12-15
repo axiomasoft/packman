@@ -50,7 +50,7 @@ final readonly class DispatchPanelMiddleware
 
         $pipe = $guardPanel === '' ? $target : $target.':'.$guardPanel;
 
-        return (new Pipeline($this->container))
+        return new Pipeline($this->container)
             ->send($request)
             ->through([$pipe])
             ->then($next);
