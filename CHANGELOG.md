@@ -4,6 +4,8 @@ All notable changes to `axiomasoft/packman-monorepo` will be documented in this 
 
 ## Unreleased
 
+- Split `ParitoneSqlMigrationSource` tests into Docker-free unit tests and a dedicated `pg19` integration suite (`composer test:pg19`) that connects to a configured PostgreSQL 19+ service before falling back to Docker.
+- Hardened and expanded GitHub Actions CI with SHA-pinned actions, least-privilege permissions, deterministic Composer caching, parallel lint/PHPStan/gates/security jobs, a PHP 8.4–8.6 + `prefer-lowest` SQLite matrix, PostgreSQL 16/19 service lanes, per-fixture jobs, release-feed script tests, and a single `CI status gate` check.
 - Resource-less Filament components in an enforced panel follow the same rule as AzGuard: actions are allowed unless Filament's own default refuses them, and only widgets the panel does not exclude stay denied. This covers SimplePages such as login, boot-gated Pages, and pages of resources registered by other plugins without `AuthorizesResource`, which are gated by their own `canX()` (for example ControLlm). The fail-closed default hid their submit, cancel and repeater actions.
 - Filament checks admission against the same current tenant before and after the callback. A configured resolver returning null or throwing ScopeUnavailableException now denies admission. Return an explicit global scope for central access. Hosts without a resolver retain the global default.
 

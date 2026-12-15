@@ -1,16 +1,30 @@
 name: Setup PHP
-description: Install PHP 8.4 and restore Composer package downloads.
+description: Install the requested PHP version and restore deterministic Composer package download caches.
+
+inputs:
+  php-version:
+    description: PHP version to install (e.g. 8.4, 8.5, 8.6).
+    required: false
+    default: "8.4"
+  extensions:
+    description: Comma-separated list of PHP extensions to enable.
+    required: false
+    default: bcmath, ctype, curl, dom, fileinfo, gd, gmp, intl, mbstring, pcntl, pdo_pgsql, pdo_sqlite, sqlite3, tokenizer, xml, zip
+  cache-scope:
+    description: Logical cache namespace (e.g. monorepo, fixtures).
+    required: false
+    default: monorepo
 
 runs:
   using: composite
   steps:
-    - name: Setup PHP
-      uses: shivammathur/setup-php@v2
+    - name: Setup PHP ${{ inputs.php-version }}
+      uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2 (2.40.0)
       with:
-        php-version: "8.4"
+        php-version: ${{ inputs.php-version }}
         coverage: none
         tools: composer:v2
-        extensions: bcmath, ctype, curl, dom, fileinfo, gd, gmp, intl, mbstring, pcntl, pdo_pgsql, pdo_sqlite, sqlite3, tokenizer, xml, zip
+        extensions: ${{ inputs.extensions }}
         ini-values: memory_limit=2G, assert.exception=1
 
     - name: Locate Composer download cache
@@ -19,10 +33,10 @@ runs:
       run: printf 'path=%s\n' "$(composer config cache-files-dir --absolute)" >> "$GITHUB_OUTPUT"
 
     - name: Cache Composer package downloads
-      uses: actions/cache@v5
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.composer-cache.outputs.path }}
-        key: composer-files-${{ runner.os }}-${{ github.job == 'fixtures' && 'fixtures' || 'monorepo' }}-${{ hashFiles('composer.json', 'packages/*/composer.json', 'fixtures/**/composer.json') }}-${{ github.run_id }}
+        key: composer-files-${{ runner.os }}-php${{ inputs.php-version }}-${{ inputs.cache-scope }}-${{ hashFiles('composer.json', 'packages/*/composer.json', 'fixtures/**/composer.json') }}
         restore-keys: |
-          composer-files-${{ runner.os }}-${{ github.job == 'fixtures' && 'fixtures' || 'monorepo' }}-${{ hashFiles('composer.json', 'packages/*/composer.json', 'fixtures/**/composer.json') }}-
-          composer-files-${{ runner.os }}-${{ github.job == 'fixtures' && 'fixtures' || 'monorepo' }}-
+          composer-files-${{ runner.os }}-php${{ inputs.php-version }}-${{ inputs.cache-scope }}-
+          composer-files-${{ runner.os }}-${{ inputs.cache-scope }}-

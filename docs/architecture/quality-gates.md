@@ -90,16 +90,20 @@ Sockit/Proxyma/Commerz PostgreSQL protocols are not certified by the joint SQLit
 
 ## 5. GitHub Actions
 
-[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs on pushes to `main`, pull requests, and a weekly schedule. Four jobs share one PHP 8.4 setup:
+[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs on pushes to `main`, pull requests, manual dispatch, and a weekly schedule. Third-party actions are pinned to full commit SHAs with minimal read-only permissions, deterministic Composer download caching, and a final `CI status gate` aggregator job for branch protection:
 
 | Job | What it runs |
 |:--|:--|
-| Static analysis and gates | Pint, PHPStan, Rector, `bin/packman gate`, API / error-code / config-schema checks, `ai:sync`, and `composer audit` |
-| SQLite tests | `composer test:parallel` (every test outside the `pg` group) |
-| PostgreSQL tests | `composer test:pg` against PostgreSQL 16 published on `127.0.0.1:54329` as database `packman_test` |
-| Consumer fixtures | The three applications under `fixtures/`, including the modular platform's PostgreSQL lifecycle test |
+| Style, Rector & manifests | `composer validate --strict` (root + packages), Pint (`lint:check`), and Rector (`refactor:check`) |
+| PHPStan (level max) | `composer analyse` with cached `build/phpstan` results |
+| Gates, contracts & release feed | `bin/packman gate`, `php-api`, `error-codes`, `config-schema`, `ai:sync`, `split --dry-run`, and `tests/scripts/test_*.py` |
+| Security advisories | `composer security:audit` (`composer audit --abandoned=report`) |
+| SQLite tests | `composer test:parallel` across PHP `8.4` (`highest` + `lowest`), `8.5`, and `8.6` (all tests outside `pg` and `pg19`) |
+| PostgreSQL tests | `composer test:pg` on PostgreSQL 16 and 19, plus `composer test:pg19` on PostgreSQL 19 against a native service container |
+| Consumer fixtures | Parallel lanes for `standalone-php-consumer`, `standalone-laravel-consumer`, and PostgreSQL-backed `modular-platform-consumer` |
+| CI status gate | Aggregates all upstream jobs into a single stable status check |
 
-The workflow does not install Dependabot. Abandoned packages are reported and do not fail the job by themselves; a security advisory does. The monorepo does not commit `composer.lock`, so CI resolves dependencies with `composer update`. `make ci` is the same sequence locally, and it also runs the fixtures.
+The workflow does not install Dependabot. Abandoned packages are reported and do not fail the job by themselves; a security advisory does. The monorepo does not commit `composer.lock`, so CI resolves dependencies with `composer update`. `make ci` mirrors the full suite locally, including PostgreSQL (`test-pg`, `test-pg19`) and consumer fixtures.
 
 The public release installation is a separate proof. Follow the
 [versioned Composer repository instructions](../reference/installation.md) after the

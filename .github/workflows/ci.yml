@@ -11,58 +11,160 @@ on:
     - cron: "17 6 * * 1"
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
-permissions:
-  contents: read
+permissions: {}
 
 env:
   COMPOSER_NO_INTERACTION: "1"
   COMPOSER_NO_PROGRESS: "1"
+  COMPOSER_MEMORY_LIMIT: "-1"
 
 jobs:
-  quality:
-    name: Static analysis and gates
+  lint-and-style:
+    name: Style, Rector & manifests
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-php
-      - run: composer update --prefer-dist
+        with:
+          php-version: "8.4"
+      - name: Validate Composer manifests
+        run: |
+          set -euo pipefail
+          composer validate --strict --no-check-lock --ansi
+          for manifest in packages/*/composer.json; do
+            echo "::group::Validate $manifest"
+            composer validate --strict --no-check-lock --no-check-publish --ansi "$manifest"
+            echo "::endgroup::"
+          done
+      - run: composer update --prefer-dist --ansi
+      - run: composer lint:check
+      - run: composer refactor:check
+
+  static-analysis:
+    name: PHPStan (level max)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-php
+        with:
+          php-version: "8.4"
+      - run: composer update --prefer-dist --ansi
       - name: Cache PHPStan results
-        uses: actions/cache@v5
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/phpstan
-          key: phpstan-${{ runner.os }}-${{ hashFiles('composer.lock', 'phpstan.neon', 'packages/*/extension.neon') }}-${{ github.sha }}
-          restore-keys: phpstan-${{ runner.os }}-${{ hashFiles('composer.lock', 'phpstan.neon', 'packages/*/extension.neon') }}-
-      - run: composer lint:check
+          key: phpstan-${{ runner.os }}-php8.4-${{ hashFiles('composer.lock', 'phpstan.neon', 'packages/*/extension.neon') }}-${{ github.sha }}
+          restore-keys: |
+            phpstan-${{ runner.os }}-php8.4-${{ hashFiles('composer.lock', 'phpstan.neon', 'packages/*/extension.neon') }}-
+            phpstan-${{ runner.os }}-php8.4-
       - run: composer analyse
-      - run: composer refactor:check
+
+  gates-and-contracts:
+    name: Gates, contracts & release feed
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-php
+        with:
+          php-version: "8.4"
+      - run: composer update --prefer-dist --ansi
       - run: composer gate
       - run: composer php-api
       - run: composer error-codes
       - run: composer config-schema
       - run: composer ai:sync
+      - name: Validate subtree split plan
+        run: php bin/packman split --dry-run
+      - name: Verify release feed generator and tests
+        run: python3 -m unittest discover -s tests/scripts -p 'test_*.py' -v
+
+  security-audit:
+    name: Security advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-php
+        with:
+          php-version: "8.4"
+      - run: composer update --prefer-dist --ansi
       - run: composer security:audit
 
-  tests:
-    name: SQLite tests
+  tests-sqlite:
+    name: SQLite tests (PHP ${{ matrix.php }}, ${{ matrix.deps }})
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - php: "8.4"
+            deps: "highest"
+          - php: "8.4"
+            deps: "lowest"
+          - php: "8.5"
+            deps: "highest"
+          - php: "8.6"
+            deps: "highest"
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-php
-      - run: composer update --prefer-dist
+        with:
+          php-version: ${{ matrix.php }}
+      - name: Resolve dependencies (${{ matrix.deps }})
+        run: |
+          if [ "${{ matrix.deps }}" = "lowest" ]; then
+            composer update --prefer-lowest --prefer-stable --prefer-dist --ansi
+          else
+            composer update --prefer-dist --ansi
+          fi
       - run: composer test:parallel -- --fail-on-empty-test-suite
 
-  postgresql:
-    name: PostgreSQL tests
+  tests-postgresql:
+    name: PostgreSQL ${{ matrix.pg }} tests
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - pg: "16"
+            image: "postgres:16-alpine"
+            run_pg19: false
+          - pg: "19"
+            image: "postgres:19-alpine"
+            run_pg19: true
     services:
       postgres:
-        image: postgres:16
+        image: ${{ matrix.image }}
         env:
           POSTGRES_USER: skm
           POSTGRES_PASSWORD: skm_dev
@@ -71,46 +173,131 @@ jobs:
           - 54329:5432
         options: >-
           --health-cmd "pg_isready -U skm -d packman_test"
-          --health-interval 10s
+          --health-interval 5s
           --health-timeout 5s
-          --health-retries 5
+          --health-retries 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-php
-      - run: composer update --prefer-dist
+        with:
+          php-version: "8.4"
+      - run: composer update --prefer-dist --ansi
       - run: composer test:pg -- --fail-on-skipped --fail-on-empty-test-suite
+      - name: Run PostgreSQL 19+ Paritone migration tests
+        if: ${{ matrix.run_pg19 }}
+        run: composer test:pg19 -- --fail-on-skipped --fail-on-empty-test-suite
 
-  fixtures:
-    name: Consumer fixtures
+  fixtures-sqlite:
+    name: Fixture (${{ matrix.fixture }})
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: skm
-          POSTGRES_PASSWORD: skm_dev
-          POSTGRES_DB: packman_test
-        ports:
-          - 54329:5432
-        options: >-
-          --health-cmd "pg_isready -U skm -d packman_test"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        fixture:
+          - standalone-php-consumer
+          - standalone-laravel-consumer
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-php
-      - name: Install and test each consumer fixture
+        with:
+          php-version: "8.4"
+          cache-scope: fixtures
+      - name: Validate, install, and test fixture
         run: |
           set -euo pipefail
-          for dir in fixtures/*; do
-            if [ -f "$dir/composer.json" ]; then
-              if [ -f "$dir/composer.lock" ]; then
-                composer install --working-dir="$dir" --no-interaction --prefer-dist --no-progress --ansi
-              else
-                composer update --working-dir="$dir" --no-interaction --prefer-dist --no-progress --ansi
-              fi
-              composer test --working-dir="$dir" --no-interaction --ansi -- --fail-on-skipped --fail-on-empty-test-suite
-            fi
-          done
+          dir="fixtures/${{ matrix.fixture }}"
+          composer validate --strict --no-check-lock --no-check-publish --ansi "$dir/composer.json"
+          if [ -f "$dir/composer.lock" ]; then
+            composer install --working-dir="$dir" --prefer-dist --ansi
+          else
+            composer update --working-dir="$dir" --prefer-dist --ansi
+          fi
+          composer test --working-dir="$dir" --ansi -- --fail-on-skipped --fail-on-empty-test-suite
+
+  fixtures-postgresql:
+    name: Fixture (modular-platform-consumer)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: skm
+          POSTGRES_PASSWORD: skm_dev
+          POSTGRES_DB: packman_test
+        ports:
+          - 54329:5432
+        options: >-
+          --health-cmd "pg_isready -U skm -d packman_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-php
+        with:
+          php-version: "8.4"
+          cache-scope: fixtures
+      - name: Validate, install, and test fixture
+        run: |
+          set -euo pipefail
+          dir="fixtures/modular-platform-consumer"
+          composer validate --strict --no-check-lock --no-check-publish --ansi "$dir/composer.json"
+          if [ -f "$dir/composer.lock" ]; then
+            composer install --working-dir="$dir" --prefer-dist --ansi
+          else
+            composer update --working-dir="$dir" --prefer-dist --ansi
+          fi
+          composer test --working-dir="$dir" --ansi -- --fail-on-skipped --fail-on-empty-test-suite
+
+  ci:
+    name: CI status gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: always()
+    needs:
+      - lint-and-style
+      - static-analysis
+      - gates-and-contracts
+      - security-audit
+      - tests-sqlite
+      - tests-postgresql
+      - fixtures-sqlite
+      - fixtures-postgresql
+    steps:
+      - name: Verify all required CI jobs succeeded
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          for job, info in sorted(needs.items()):
+              print(f"  {job}: {info.get('result')}")
+
+          failed = {
+              job: info.get("result")
+              for job, info in needs.items()
+              if info.get("result") != "success"
+          }
+          if failed:
+              print(f"CI status gate failed: {failed}", file=sys.stderr)
+              sys.exit(1)
+
+          print("All required CI jobs succeeded.")
+          PY
