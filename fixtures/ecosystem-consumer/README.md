@@ -12,7 +12,7 @@ Run the full installed-package check from the Packman checkout.
 ./bin/php84 python3 scripts/verify-ecosystem.py
 ```
 
-PHP 8.4, Composer, Git, SQLite, Packman's installed development dependencies and
+PHP 8.5, Composer, Git, SQLite, Packman's installed development dependencies and
 the nine sibling checkouts are required. Commit all source changes before running;
 the command rejects dirty source roots. The runner accepts
 `--workspace /absolute/path/to/packages` when they are elsewhere.

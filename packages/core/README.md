@@ -1,6 +1,6 @@
 # `axiomasoft/packman` — Unified Ecosystem Kernel
 
-`axiomasoft/packman` (`Packman\`) is the Layer-1 pure-PHP 8.4+ kernel foundation for the Axioma package ecosystem.
+`axiomasoft/packman` (`Packman\`) is the Layer-1 pure-PHP 8.5+ kernel foundation for the Axioma package ecosystem.
 
 ## Modules
 - `Packman\Attributes`: `#[Api]`, `#[Spi]`, `#[SpiKind]`, `#[Internal]`
@@ -15,4 +15,4 @@
 - `Packman\Settings`: `SettingDefaultsProviderInterface`
 
 ## Pure-PHP Compatibility
-Core contracts, attributes, DTOs, `JsonDocument`, `CodedException`, `ErrorDescriptor`, and `DomainEvent` depend solely on PHP 8.4+ and `psr/clock`, allowing `php-library` consumers to depend on `axiomasoft/packman` without pulling `laravel/framework`. Laravel bindings activate automatically via `PackmanServiceProvider` when booted in Laravel.
+Core contracts, attributes, DTOs, `JsonDocument`, `CodedException`, `ErrorDescriptor`, and `DomainEvent` depend solely on PHP 8.5+ and `psr/clock`, allowing `php-library` consumers to depend on `axiomasoft/packman` without pulling `laravel/framework`. Laravel bindings activate automatically via `PackmanServiceProvider` when booted in Laravel.

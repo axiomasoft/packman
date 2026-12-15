@@ -6,6 +6,7 @@ namespace Packman\Config\Internal\Commands;
 
 use Closure;
 use Illuminate\Console\Command;
+use Override;
 use Packman\Attributes\Internal;
 use Packman\Config\Contracts\ConfigReportSectionInterface;
 use Packman\Config\Data\SecretRef;
@@ -24,8 +25,10 @@ final class ValidateConfigCommand extends Command
     /** @var list<ConfigReportSectionInterface> */
     private array $sections = [];
 
+    #[Override]
     protected $signature = 'packman:config:validate {--format=text} {--production : Evaluate runtime checks as the production environment}';
 
+    #[Override]
     protected $description = 'Validate bound Options, print effective drivers and adapter availability, and never print secret values.';
 
     /** @var list<string> */

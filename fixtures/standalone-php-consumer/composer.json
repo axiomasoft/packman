@@ -1,6 +1,6 @@
 {
     "name": "fixture/standalone-php-consumer",
-    "description": "Pure PHP 8.4+ consumer fixture verifying axiomasoft/packman works with zero Illuminate or Laravel dependencies.",
+    "description": "Pure PHP 8.5+ consumer fixture verifying axiomasoft/packman works with zero Illuminate or Laravel dependencies.",
     "license": "MIT",
     "type": "project",
     "repositories": [
@@ -16,7 +16,7 @@
         }
     ],
     "require": {
-        "php": "^8.4",
+        "php": "^8.5",
         "axiomasoft/packman": "^0.1"
     },
     "require-dev": {

@@ -1,6 +1,6 @@
 # Contributing
 
-Packman is a PHP 8.4 monorepo. The public packages are `axiomasoft/packman`, `packman-schema`, `packman-plugins`, `packman-modules`, `packman-panels`, `packman-filament`, `packman-testkit`, and `packman-devtools`.
+Packman is a PHP 8.5 monorepo. The public packages are `axiomasoft/packman`, `packman-schema`, `packman-plugins`, `packman-modules`, `packman-panels`, `packman-filament`, `packman-testkit`, and `packman-devtools`.
 
 ## Local checks
 

@@ -6,6 +6,7 @@ namespace Packman\Plugins\Laravel\Console;
 
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Container\Container;
+use Override;
 use Packman\Attributes\Internal;
 use Packman\Config\Exceptions\InvalidConfiguration;
 use Packman\Plugins\Contracts\Registry\PluginInspector;
@@ -13,8 +14,10 @@ use Packman\Plugins\Contracts\Registry\PluginInspector;
 #[Internal]
 final class ExtensionsCommand extends Command
 {
+    #[Override]
     protected $signature = 'packman:plugins {--json : Print machine-readable JSON}';
 
+    #[Override]
     protected $description = 'List the compiled Packman plugins, their contribution kinds, and keys.';
 
     public function handle(Container $container): int

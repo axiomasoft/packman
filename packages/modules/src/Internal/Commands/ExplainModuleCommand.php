@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Packman\Modules\Internal\Commands;
 
 use Illuminate\Console\Command;
+use Override;
 use Packman\Attributes\Internal;
 use Packman\Context\Data\ScopeRef;
 use Packman\Modules\Contracts\Registry\RegistryIntrospection;
@@ -15,12 +16,14 @@ use Packman\Modules\Contracts\Registry\RegistryIntrospection;
 #[Internal]
 final class ExplainModuleCommand extends Command
 {
+    #[Override]
     protected $signature = 'modules:why
                             {module : Composer package name of the module}
                             {--json : Emit machine-readable JSON}
                             {--scope= : Trusted scope id for tenant verdict}
                             {--account= : Alias for --scope}';
 
+    #[Override]
     protected $description = 'Explain why a module is or is not active for the current installation.';
 
     public function handle(RegistryIntrospection $introspection): int

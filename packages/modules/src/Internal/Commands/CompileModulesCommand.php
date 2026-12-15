@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Packman\Modules\Internal\Commands;
 
 use Illuminate\Console\Command;
+use Override;
 use Packman\Attributes\Internal;
 use Packman\Modules\Contracts\Compiler\ModuleCompilation;
 use Packman\Modules\Contracts\Definition\ModuleDiscovery;
@@ -29,8 +30,10 @@ use RuntimeException;
 #[Internal]
 final class CompileModulesCommand extends Command
 {
+    #[Override]
     protected $signature = 'modules:compile';
 
+    #[Override]
     protected $description = 'Discover module manifests, validate and compile their extenders.';
 
     public function __construct(private readonly ?ModulesOptions $options = null)

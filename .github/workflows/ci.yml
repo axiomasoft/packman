@@ -34,7 +34,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-php
         with:
-          php-version: "8.4"
+          php-version: "8.5"
       - name: Validate Composer manifests
         run: |
           set -euo pipefail
@@ -60,16 +60,16 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-php
         with:
-          php-version: "8.4"
+          php-version: "8.5"
       - run: composer update --prefer-dist --ansi
       - name: Cache PHPStan results
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/phpstan
-          key: phpstan-${{ runner.os }}-php8.4-${{ hashFiles('composer.lock', 'phpstan.neon', 'packages/*/extension.neon') }}-${{ github.sha }}
+          key: phpstan-${{ runner.os }}-php8.5-${{ hashFiles('composer.lock', 'phpstan.neon', 'packages/*/extension.neon') }}-${{ github.sha }}
           restore-keys: |
-            phpstan-${{ runner.os }}-php8.4-${{ hashFiles('composer.lock', 'phpstan.neon', 'packages/*/extension.neon') }}-
-            phpstan-${{ runner.os }}-php8.4-
+            phpstan-${{ runner.os }}-php8.5-${{ hashFiles('composer.lock', 'phpstan.neon', 'packages/*/extension.neon') }}-
+            phpstan-${{ runner.os }}-php8.5-
       - run: composer analyse
 
   gates-and-contracts:
@@ -84,7 +84,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-php
         with:
-          php-version: "8.4"
+          php-version: "8.5"
       - run: composer update --prefer-dist --ansi
       - run: composer gate
       - run: composer php-api
@@ -108,7 +108,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-php
         with:
-          php-version: "8.4"
+          php-version: "8.5"
       - run: composer update --prefer-dist --ansi
       - run: composer security:audit
 
@@ -122,12 +122,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - php: "8.4"
-            deps: "highest"
-          - php: "8.4"
-            deps: "lowest"
           - php: "8.5"
             deps: "highest"
+          - php: "8.5"
+            deps: "lowest"
           - php: "8.6"
             deps: "highest"
     steps:
@@ -182,7 +180,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-php
         with:
-          php-version: "8.4"
+          php-version: "8.5"
       - run: composer update --prefer-dist --ansi
       - run: composer test:pg -- --fail-on-skipped --fail-on-empty-test-suite
       - name: Run PostgreSQL 19+ Paritone migration tests
@@ -207,7 +205,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-php
         with:
-          php-version: "8.4"
+          php-version: "8.5"
           cache-scope: fixtures
       - name: Validate, install, and test fixture
         run: |
@@ -247,7 +245,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-php
         with:
-          php-version: "8.4"
+          php-version: "8.5"
           cache-scope: fixtures
       - name: Validate, install, and test fixture
         run: |

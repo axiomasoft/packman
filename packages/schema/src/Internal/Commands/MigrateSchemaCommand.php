@@ -6,6 +6,7 @@ namespace Packman\Schema\Internal\Commands;
 
 use Illuminate\Console\Command;
 use Illuminate\Console\ConfirmableTrait;
+use Override;
 use Packman\Attributes\Internal;
 use Packman\Schema\Contracts\Migration\SchemaMigrator;
 use Packman\Schema\Enums\SchemaScope;
@@ -16,8 +17,10 @@ final class MigrateSchemaCommand extends Command
 {
     use ConfirmableTrait;
 
+    #[Override]
     protected $signature = 'packman:schema:migrate {--scope=tenant : central|tenant|dedicated} {--database=} {--modules} {--force}';
 
+    #[Override]
     protected $description = 'Run the registered Packman schema sets of one scope.';
 
     public function handle(SchemaMigrator $migrator): int

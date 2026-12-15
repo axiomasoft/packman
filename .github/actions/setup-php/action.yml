@@ -3,9 +3,9 @@ description: Install the requested PHP version and restore deterministic Compose
 
 inputs:
   php-version:
-    description: PHP version to install (e.g. 8.4, 8.5, 8.6).
+    description: PHP version to install (e.g. 8.5, 8.6).
     required: false
-    default: "8.4"
+    default: "8.5"
   extensions:
     description: Comma-separated list of PHP extensions to enable.
     required: false

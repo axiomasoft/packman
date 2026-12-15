@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Packman\Modules\Internal\Commands;
 
 use Illuminate\Console\Command;
+use Override;
 use Packman\Attributes\Internal;
 use Packman\Modules\Contracts\Lifecycle\ModuleLifecycle;
 
@@ -17,8 +18,10 @@ use Packman\Modules\Contracts\Lifecycle\ModuleLifecycle;
 #[Internal]
 final class RepairModuleCommand extends Command
 {
+    #[Override]
     protected $signature = 'modules:repair {module : Composer name of the module to repair}';
 
+    #[Override]
     protected $description = 'Reconcile mod_records with the schema and reset a purged module to available.';
 
     public function handle(ModuleLifecycle $lifecycle): int

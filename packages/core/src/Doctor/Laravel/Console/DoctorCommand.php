@@ -7,6 +7,7 @@ namespace Packman\Doctor\Laravel\Console;
 use DateTimeImmutable;
 use DateTimeZone;
 use Illuminate\Console\Command;
+use Override;
 use Packman\Attributes\Internal;
 use Packman\Doctor\Contracts\DoctorRegistryContract;
 use Packman\Doctor\Data\DoctorContext;
@@ -19,6 +20,7 @@ use Symfony\Component\Console\Output\OutputInterface;
 #[Internal]
 final class DoctorCommand extends Command
 {
+    #[Override]
     protected $signature = 'packman:doctor
         {--production : Check against the production profile: warnings may become errors}
         {--json : Print one packman.doctor/v1 JSON document}
@@ -27,6 +29,7 @@ final class DoctorCommand extends Command
         {--sample=1000 : Row limit of sampling checks}
         {--probe-storage : Allow probing storage disks}';
 
+    #[Override]
     protected $description = 'Diagnose the Packman host setup (read-only)';
 
     public function handle(DoctorReportBuilder $builder, DoctorRegistryContract $registry): int

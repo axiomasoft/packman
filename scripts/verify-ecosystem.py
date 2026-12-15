@@ -2,7 +2,7 @@
 """Exercise archived owner snapshots in real Laravel applications, entirely locally.
 
 Run from Packman: ./bin/php84 python3 scripts/verify-ecosystem.py
-The nine sibling repositories and Composer/PHP 8.4 are required. No owner checkout is
+The nine sibling repositories and Composer/PHP 8.5 are required. No owner checkout is
 modified. Receipts, Composer logs and the upgraded application remain under build/.
 """
 from __future__ import annotations
@@ -173,7 +173,7 @@ class Check:
         write_json(self.work / "inputs.json", self.receipt)
 
     def manifest(self, requirements: list[str], packman_version: str, baseline: bool = False) -> dict:
-        required = {"php": "^8.4", "laravel/framework": "^13.0"}
+        required = {"php": "^8.5", "laravel/framework": "^13.0"}
         for name in requirements:
             required["axiomasoft/" + name] = "*@dev"
         # Constrain every installed Packman runtime package so an upgrade cannot

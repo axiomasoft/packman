@@ -100,7 +100,7 @@ final class PackmanManifestReader
         return new MonorepoConfig(
             name: is_string($data['name'] ?? null) ? $data['name'] : 'monorepo',
             profile: is_string($data['profile'] ?? null) ? $data['profile'] : 'modular-platform',
-            php: is_string($data['php'] ?? null) ? $data['php'] : '^8.4',
+            php: is_string($data['php'] ?? null) ? $data['php'] : '^8.5',
             phpstanLevel: is_string($data['phpstan_level'] ?? null) ? $data['phpstan_level'] : 'max',
             providerMaxLines: is_int($providerLimit) ? $providerLimit : 80,
             packages: $packages,

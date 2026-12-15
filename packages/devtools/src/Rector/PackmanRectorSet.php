@@ -15,7 +15,7 @@ use Rector\Set\ValueObject\LevelSetList;
 use Rector\Set\ValueObject\SetList;
 
 /**
- * Reusable Packman Rector configuration bundling PHP 8.4 quality sets and boundary-safe custom rules.
+ * Reusable Packman Rector configuration bundling PHP 8.5 quality sets and boundary-safe custom rules.
  */
 #[Api(since: '1.0')]
 final class PackmanRectorSet
@@ -24,7 +24,7 @@ final class PackmanRectorSet
     public static function configure(RectorConfig $rectorConfig, array $skipPaths = []): void
     {
         $rectorConfig->sets([
-            LevelSetList::UP_TO_PHP_84,
+            LevelSetList::UP_TO_PHP_85,
             SetList::CODE_QUALITY,
             SetList::DEAD_CODE,
             SetList::TYPE_DECLARATION,

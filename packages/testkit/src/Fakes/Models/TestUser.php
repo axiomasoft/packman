@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Packman\Testkit\Fakes\Models;
 
 use Illuminate\Foundation\Auth\User;
+use Override;
 use Packman\Attributes\Api;
 
 /**
@@ -17,7 +18,9 @@ use Packman\Attributes\Api;
 final class TestUser extends User
 {
     /** @var array<string> */
+    #[Override]
     protected $guarded = [];
 
+    #[Override]
     protected $table = 'users';
 }

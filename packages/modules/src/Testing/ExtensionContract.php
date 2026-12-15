@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Packman\Modules\Testing;
 
 use Illuminate\Container\Container;
+use Illuminate\Support\Arr;
 use InvalidArgumentException;
 use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
@@ -116,8 +117,9 @@ final readonly class ExtensionContract
             // Missing identity is never a cache miss.
         }
 
-        if ($first->entities !== []) {
-            $definition = array_values($first->entities)[0];
+        $definition = Arr::first($first->entities);
+
+        if ($definition !== null) {
             $collector = new ArrayEntityRegistry;
             $collector->register($definition);
 

@@ -48,7 +48,7 @@ return RectorConfig::configure()
     ->withConfiguredRule(ClassPropertyAssignToConstructorPromotionRector::class, [
         ClassPropertyAssignToConstructorPromotionRector::RENAME_PROPERTY => false,
     ])
-    ->withPhpSets(php84: true)
+    ->withPhpSets(php85: true)
     ->withSets([
         SetList::CODE_QUALITY,
         SetList::DEAD_CODE,

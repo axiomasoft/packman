@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Packman\Schema\Internal\Commands;
 
 use Illuminate\Console\Command;
+use Override;
 use Packman\Attributes\Internal;
 use Packman\Schema\Contracts\Migration\SchemaMigrator;
 use Packman\Schema\Enums\SchemaScope;
@@ -13,8 +14,10 @@ use Packman\Schema\Enums\SchemaScope;
 #[Internal]
 final class SchemaStatusCommand extends Command
 {
+    #[Override]
     protected $signature = 'packman:schema:status {--scope=tenant : central|tenant|dedicated} {--database=}';
 
+    #[Override]
     protected $description = 'Show the registered Packman schema sets and their migration status.';
 
     public function handle(SchemaMigrator $migrator): int
