@@ -160,7 +160,7 @@ it('redacts known secret values in errors, nested maps, lists, and schema defaul
         expect($message)->toContain('sec.api_key: must be a string, got <redacted>')
             ->and($message)->toContain('sec.credentials: must be a map of non-empty strings, got <redacted>')
             ->and($message)->toContain('sec.tokens.0: names an unknown class, got <redacted>')
-            ->and($message)->toContain('sec.ratio: must be a finite number between 0 and 1')
+            ->and($message)->toContain('sec.ratio: must be a finite number between 0 and 1, got NAN')
             ->and($message)->toContain('sec.grants.ghost: unknown map key [ghost]')
             ->and($message)->toContain('sec.grants.member.0: must be a non-empty allowed string')
             ->and($message)->toContain('sec.grants.owner: must be a list of strings')

@@ -528,6 +528,7 @@ final readonly class JournalingConfigReader implements ConfigReader
 
         return match (true) {
             is_string($value) => '"'.(strlen($value) > 60 ? substr($value, 0, 57).'...' : $value).'"',
+            is_float($value) && is_nan($value) => 'NAN',
             is_int($value), is_float($value) => (string) $value,
             is_bool($value) => $value ? 'true' : 'false',
             is_array($value) => 'array('.count($value).')',
