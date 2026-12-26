@@ -156,7 +156,7 @@ final readonly class BindingEditor
             ];
         }
 
-        $chain = $this->subjects->resolve($subject);
+        $chain = $projection->subjectChain ?? $this->subjects->resolve($subject);
         $rawRevision = $binding['revision'] ?? 0;
         $revision = is_int($rawRevision) ? $rawRevision : 0;
 
@@ -228,9 +228,10 @@ final readonly class BindingEditor
             throw InvalidBindingStateException::invalidPatch('Projection edit version must be a non-empty string.');
         }
 
+        $resolvedChain = $projection->subjectChain ?? $this->subjects->resolve($subject);
         $liveChain = array_map(
             static fn (SubjectNode $node): string => $node->key(),
-            $this->subjects->resolve($subject)->ordered,
+            $resolvedChain->ordered,
         );
 
         if (! hash_equals($unsealed['edit_version'], $editVersion) || $unsealed['chain'] !== $liveChain) {

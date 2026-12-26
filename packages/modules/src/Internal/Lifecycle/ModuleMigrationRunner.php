@@ -105,8 +105,11 @@ final readonly class ModuleMigrationRunner
             ->whereIn('record_type', ['table', 'column', 'index'])
             ->get(['record_type', 'reference']);
 
+        /** @var array<string, list<string>> $staleByType */
+        $staleByType = [];
+
         foreach ($claims as $claim) {
-            assert(is_string($claim->reference));
+            assert(is_string($claim->record_type) && is_string($claim->reference));
             $reference = $claim->reference;
 
             $exists = match ($claim->record_type) {
@@ -116,14 +119,16 @@ final readonly class ModuleMigrationRunner
                 default => true,
             };
 
-            if ($exists) {
-                continue;
+            if (! $exists) {
+                $staleByType[$claim->record_type][] = $reference;
             }
+        }
 
+        foreach ($staleByType as $recordType => $references) {
             $this->db()->table($this->recordsTable)
                 ->where('module_name', $module)
-                ->where('record_type', $claim->record_type)
-                ->where('reference', $reference)
+                ->where('record_type', $recordType)
+                ->whereIn('reference', array_values(array_unique($references)))
                 ->delete();
         }
     }

@@ -56,18 +56,20 @@ final readonly class SqlSavedViewRepository implements SavedViewRepository
     {
         $this->authorize(context: $context, action: $input->id === null ? ViewAction::Create : ViewAction::Update, scope: $input->scope, viewId: $input->id);
         $schema = $this->schemas->schema(context: $context, entityHandle: $input->scope->entityHandle);
-        $this->validator->validate(config: JsonDocuments::map($input->config), schema: $schema);
+        $configMap = JsonDocuments::map($input->config);
+        $this->validator->validate(config: $configMap, schema: $schema);
+        $encodedConfig = json_encode($configMap, JSON_THROW_ON_ERROR);
 
         if (
             strlen($input->kind) > 64
             || preg_match('/\A[a-z0-9_.-]+\z/', $input->kind) !== 1
             || ! self::isValidLocalizedName($input->localizedName)
-            || strlen(json_encode(JsonDocuments::map($input->config), JSON_THROW_ON_ERROR)) > $this->options->viewLimits['max_payload_bytes']
+            || strlen($encodedConfig) > $this->options->viewLimits['max_payload_bytes']
         ) {
             throw new InvalidArgumentException('Invalid saved view input.');
         }
 
-        return $this->db()->transaction(function () use ($context, $input, $schema): SavedViewRef {
+        return $this->db()->transaction(function () use ($context, $input, $schema, $encodedConfig): SavedViewRef {
             $scopeKey = $this->scopeKey($input->scope);
             $this->lockScope(scope: $input->scope, scopeKey: $scopeKey);
             $table = $this->viewsTable();
@@ -75,7 +77,7 @@ final readonly class SqlSavedViewRepository implements SavedViewRepository
             if ($input->id === null) {
                 $id = (string) Str::uuid7();
                 $isDefault = ! $this->db()->table($table)->where('entity_code', $input->scope->entityHandle)->where('scope_key', $scopeKey)->exists();
-                $this->db()->table($table)->insert($this->payload(context: $context, input: $input, schemaVersion: $schema->version, scopeKey: $scopeKey, id: $id, revision: '1', isDefault: $isDefault));
+                $this->db()->table($table)->insert($this->payload(context: $context, input: $input, encodedConfig: $encodedConfig, schemaVersion: $schema->version, scopeKey: $scopeKey, id: $id, revision: '1', isDefault: $isDefault));
 
                 return new SavedViewRef(id: $id, scope: $input->scope, kind: $input->kind, revision: '1', isDefault: $isDefault);
             }
@@ -87,7 +89,7 @@ final readonly class SqlSavedViewRepository implements SavedViewRepository
             }
 
             $revision = (string) (Value::integer($row->revision) + 1);
-            $payload = $this->payload(context: $context, input: $input, schemaVersion: $schema->version, scopeKey: $scopeKey, id: $input->id, revision: $revision, isDefault: (bool) $row->is_default);
+            $payload = $this->payload(context: $context, input: $input, encodedConfig: $encodedConfig, schemaVersion: $schema->version, scopeKey: $scopeKey, id: $input->id, revision: $revision, isDefault: (bool) $row->is_default);
             unset($payload['created_at'], $payload['created_by']);
             $this->db()->table($table)->where('id', $input->id)->update($payload);
 
@@ -157,7 +159,7 @@ final readonly class SqlSavedViewRepository implements SavedViewRepository
                 throw SavedViewException::conflict();
             }
 
-            $this->db()->table($this->viewsTable())->where('entity_code', $row->entity_code)->where('scope_key', $row->scope_key)->update(['is_default' => false, 'default_scope_key' => null]);
+            $this->db()->table($this->viewsTable())->where('entity_code', $row->entity_code)->where('scope_key', $row->scope_key)->where('is_default', true)->update(['is_default' => false, 'default_scope_key' => null]);
             $this->db()->table($this->viewsTable())->where('id', $viewId)->update(['is_default' => true, 'default_scope_key' => $row->scope_key]);
 
             return new SavedViewRef(id: Value::text($row->id), scope: $this->scopeFrom($row), kind: Value::text($row->kind), revision: Value::text($row->revision), isDefault: true);
@@ -195,7 +197,7 @@ final readonly class SqlSavedViewRepository implements SavedViewRepository
     /**
      * @return array<string, mixed>
      */
-    private function payload(ViewContext $context, SaveViewInput $input, string $schemaVersion, string $scopeKey, string $id, string $revision, bool $isDefault): array
+    private function payload(ViewContext $context, SaveViewInput $input, string $encodedConfig, string $schemaVersion, string $scopeKey, string $id, string $revision, bool $isDefault): array
     {
         $now = $this->clock->now();
 
@@ -208,7 +210,7 @@ final readonly class SqlSavedViewRepository implements SavedViewRepository
             'scope_key' => $scopeKey,
             'kind' => $input->kind,
             'name' => json_encode($input->localizedName, JSON_THROW_ON_ERROR),
-            'config' => json_encode(JsonDocuments::map($input->config), JSON_THROW_ON_ERROR),
+            'config' => $encodedConfig,
             'schema_version' => $schemaVersion,
             'revision' => $revision,
             'is_default' => $isDefault,
@@ -240,6 +242,16 @@ final readonly class SqlSavedViewRepository implements SavedViewRepository
 
     private function lockScope(ViewScope $scope, string $scopeKey): void
     {
+        $existing = $this->db()->table($this->scopesTable())
+            ->where('entity_code', $scope->entityHandle)
+            ->where('scope_key', $scopeKey)
+            ->lockForUpdate()
+            ->first();
+
+        if ($existing !== null) {
+            return;
+        }
+
         $this->db()->table($this->scopesTable())->insertOrIgnore(['entity_code' => $scope->entityHandle, 'scope_key' => $scopeKey]);
         $this->db()->table($this->scopesTable())->where('entity_code', $scope->entityHandle)->where('scope_key', $scopeKey)->lockForUpdate()->first();
     }

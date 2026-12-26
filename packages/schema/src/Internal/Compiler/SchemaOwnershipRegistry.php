@@ -15,6 +15,14 @@ final class SchemaOwnershipRegistry implements SchemaOwnership
     /** @var array<string, string> noun => owner */
     private array $nouns = [];
 
+    /** @var array<string, int> noun => registration ordinal */
+    private array $nounOrder = [];
+
+    /** @var array<string, array{owner: string, length: int, order: int}> plural => winning noun metadata */
+    private array $plurals = [];
+
+    private int $nextOrder = 0;
+
     /** @var array<string, string|null> logical table => owner, memoized */
     private array $resolved = [];
 
@@ -39,7 +47,25 @@ final class SchemaOwnershipRegistry implements SchemaOwnership
         }
 
         foreach ($nouns as $noun) {
+            if (isset($this->nouns[$noun])) {
+                continue;
+            }
+
+            $order = $this->nextOrder++;
+            $length = strlen($noun);
             $this->nouns[$noun] = $owner;
+            $this->nounOrder[$noun] = $order;
+
+            $plural = Str::plural($noun);
+            $existing = $this->plurals[$plural] ?? null;
+
+            if ($existing === null || $length > $existing['length']) {
+                $this->plurals[$plural] = [
+                    'owner' => $owner,
+                    'length' => $length,
+                    'order' => $order,
+                ];
+            }
         }
 
         $this->resolved = [];
@@ -54,24 +80,46 @@ final class SchemaOwnershipRegistry implements SchemaOwnership
         $owner = null;
         $longest = 0;
         $exact = false;
+        $bestOrder = PHP_INT_MAX;
 
-        foreach ($this->nouns as $noun => $candidate) {
-            $isExact = $logical === $noun;
-            $covers = $isExact
-                || $logical === Str::plural($noun)
-                || str_starts_with($logical, "{$noun}_");
+        if (isset($this->nouns[$logical])) {
+            $owner = $this->nouns[$logical];
+            $longest = strlen($logical);
+            $exact = true;
+            $bestOrder = $this->nounOrder[$logical];
+        }
 
-            if (! $covers) {
-                continue;
+        $pluralMatch = $this->plurals[$logical] ?? null;
+
+        if ($pluralMatch !== null) {
+            $length = $pluralMatch['length'];
+
+            if ($length > $longest || ($length === $longest && ! $exact && $pluralMatch['order'] < $bestOrder)) {
+                $owner = $pluralMatch['owner'];
+                $longest = $length;
+                $exact = false;
+                $bestOrder = $pluralMatch['order'];
+            }
+        }
+
+        $cursor = $logical;
+
+        while (($underscore = strrpos($cursor, '_')) !== false) {
+            $cursor = substr($cursor, 0, $underscore);
+            $length = strlen($cursor);
+
+            if ($length < $longest) {
+                break;
             }
 
-            $length = strlen($noun);
+            if (isset($this->nouns[$cursor])) {
+                $order = $this->nounOrder[$cursor];
 
-            // The longest noun wins, so `x_acme` beats a hypothetical `x`; on equal length an exact match wins.
-            if ($length > $longest || ($length === $longest && $isExact && ! $exact)) {
-                $owner = $candidate;
-                $longest = $length;
-                $exact = $isExact;
+                if ($length > $longest || ($length === $longest && ! $exact && $order < $bestOrder)) {
+                    $owner = $this->nouns[$cursor];
+                }
+
+                break;
             }
         }
 
@@ -83,10 +131,17 @@ final class SchemaOwnershipRegistry implements SchemaOwnership
     public function owners(): array
     {
         $owners = $this->fallback?->owners() ?? [];
+        /** @var array<string, array<string, true>> $seen */
+        $seen = [];
+
+        foreach ($owners as $owner => $nouns) {
+            $seen[$owner] = array_fill_keys($nouns, true);
+        }
 
         foreach ($this->nouns as $noun => $owner) {
-            if (! in_array($noun, $owners[$owner] ?? [], true)) {
+            if (! isset($seen[$owner][$noun])) {
                 $owners[$owner][] = $noun;
+                $seen[$owner][$noun] = true;
             }
         }
 

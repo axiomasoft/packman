@@ -86,6 +86,12 @@ final readonly class TableWriteOwnershipGate implements QualityGate
 
             $srcDir = $context->packageDirectory($package).'/src';
             foreach ($this->walker->phpFiles($srcDir) as $file) {
+                $raw = $this->walker->rawContents($file);
+
+                if ($raw === null || stripos($raw, 'table(') === false) {
+                    continue;
+                }
+
                 $ast = $this->walker->parseAst($file);
 
                 if ($ast === null) {

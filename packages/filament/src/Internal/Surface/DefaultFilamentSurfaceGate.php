@@ -262,7 +262,7 @@ final readonly class DefaultFilamentSurfaceGate implements WritePdoRefreshingSur
 
         $viewAnyKey = $context->resourceKey($resource, 'view_any');
 
-        if (in_array('view_any', $plugin->getAbilities(), true)) {
+        if (isset(PluginLookupCache::abilitySet($plugin)['view_any'])) {
             $allowed = $this->gate->has($viewAnyKey)
                 ? $this->gate->forUser($user)->allows($viewAnyKey)
                 : $this->authorizeResource($resource, 'view_any', null, $plugin)->allowed();
@@ -291,7 +291,7 @@ final readonly class DefaultFilamentSurfaceGate implements WritePdoRefreshingSur
         array $arguments,
         FilamentPanelPlugin $plugin,
     ): ?bool {
-        if (! $plugin->isEnforced() || ! in_array(FilamentContext::ability($ability), $plugin->getAbilities(), true)) {
+        if (! $plugin->isEnforced() || ! isset(PluginLookupCache::abilitySet($plugin)[FilamentContext::ability($ability)])) {
             return null;
         }
 

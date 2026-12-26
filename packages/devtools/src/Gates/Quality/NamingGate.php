@@ -65,7 +65,7 @@ final readonly class NamingGate implements QualityGate
             foreach ($this->walker->phpFiles($srcDir) as $file) {
                 $checkedFiles++;
                 $rel = $this->walker->relativePath($context->rootPath, $file);
-                $ast = $this->walker->parseAst($file);
+                $ast = $this->walker->resolvedAst($file);
 
                 if ($ast === null) {
                     $violations[] = "[{$package->name}] Unable to parse PHP source file {$rel}.";

@@ -22,6 +22,7 @@ use Filament\Actions\ExportBulkAction;
 use Filament\Actions\ForceDeleteBulkAction;
 use Filament\Actions\ReplicateAction;
 use Filament\Actions\RestoreBulkAction;
+use Filament\Facades\Filament;
 use Filament\Resources\Pages\Page as ResourcePage;
 use Filament\Resources\RelationManagers\RelationManager;
 use Filament\Resources\Resource as FilamentResource;
@@ -30,11 +31,15 @@ use Filament\Widgets\TableWidget;
 use Filament\Widgets\Widget;
 use Illuminate\Auth\Access\Response;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Database\Eloquent\SoftDeletingScope;
 use Livewire\ImplicitlyBoundMethod;
 use Packman\Attributes\Internal;
 use Packman\Filament\Contracts\FilamentSurfaceGate;
 use Packman\Filament\Contracts\WritePdoRefreshingSurfaceGate;
 use Packman\Filament\Internal\Configuration\FilamentOptions;
+use Packman\Filament\Internal\Reflection\ClassTraits;
+use Packman\Filament\Internal\Surface\DefaultFilamentSurfaceGate;
 use Packman\Filament\Internal\Surface\FilamentContext;
 use Packman\Filament\PackmanFilamentPlugin;
 use ReflectionFunction;
@@ -50,6 +55,9 @@ final class AuthorizesActions
 {
     /** @var list<string> */
     private const array EARLY_BULK_HOOKS = ['beforeFormFilled', 'afterFormFilled', 'beforeFormValidated', 'afterFormValidated', 'mountUsing'];
+
+    /** @var array<class-string, array<string, ?ReflectionProperty>> */
+    private static array $reflectionProperties = [];
 
     public static function configure(Action $action): void
     {
@@ -178,30 +186,87 @@ final class AuthorizesActions
             return;
         }
 
-        $tracking = property_exists($livewire, 'isTrackingDeselectedTableRecords')
-            && new ReflectionProperty($livewire, 'isTrackingDeselectedTableRecords')->getValue($livewire) === true;
+        $tracking = self::readProperty($livewire, 'isTrackingDeselectedTableRecords') === true;
 
-        $selected = self::keys(
-            property_exists($livewire, 'selectedTableRecords')
-                ? new ReflectionProperty($livewire, 'selectedTableRecords')->getValue($livewire)
-                : null,
-        );
+        $selected = self::keys(self::readProperty($livewire, 'selectedTableRecords'));
 
-        self::keys(
-            property_exists($livewire, 'deselectedTableRecords')
-                ? new ReflectionProperty($livewire, 'deselectedTableRecords')->getValue($livewire)
-                : null,
-        );
+        self::keys(self::readProperty($livewire, 'deselectedTableRecords'));
 
         abort_if($tracking && $selected !== [], 403);
 
         $resolved = [];
         $selectionQuery = $livewire->getSelectedTableRecordsQuery();
         $selectionQuery->getQuery()->useWritePdo();
-        $selectionQuery->each(function (Model $record) use ($action, $livewire, &$resolved): void {
-            abort_unless($action->getIndividualRecordAuthorizationResponse($record)->allowed(), 403);
-            $resolved[] = $livewire->getTableRecordKey($record);
-        }, 100);
+
+        $surfaceGate = self::surfaceGate();
+
+        if (
+            $surfaceGate instanceof DefaultFilamentSurfaceGate
+            && $resource !== null
+            && ! self::changesRelation($action)
+            && self::usesDefaultIndividualAuthorization($action)
+        ) {
+            $ability = self::bulkIndividualAbility($action);
+            $user = Filament::auth()->user();
+
+            abort_unless($user !== null && $surfaceGate->checkGuardPanel($context->plugin, $ability, $user), 403);
+
+            $selectionQuery->chunk(100, static function ($records) use ($livewire, $resource, $ability, $context, $user, $surfaceGate, &$resolved): void {
+                if ($records->isEmpty()) {
+                    return;
+                }
+
+                $first = $records->first();
+
+                /** @var list<int|string> $keys */
+                $keys = [];
+                /** @var list<string> $chunkTableKeys */
+                $chunkTableKeys = [];
+
+                foreach ($records as $record) {
+                    $key = $record->getKey();
+                    abort_unless(is_a($record, $resource::getModel(), true) && (is_int($key) || is_string($key)), 403);
+
+                    $keys[] = $key;
+                    $chunkTableKeys[] = $livewire->getTableRecordKey($record);
+                }
+
+                $freshQuery = $first->newQuery();
+                $freshQuery->getQuery()->useWritePdo();
+
+                if (ClassTraits::has($first, SoftDeletes::class) && in_array($ability, ['restore', 'force_delete'], true)) {
+                    $freshQuery->withoutGlobalScope(SoftDeletingScope::class);
+                }
+
+                /** @var array<int|string, Model> $freshByKey */
+                $freshByKey = [];
+
+                foreach ($freshQuery->whereKey(array_values(array_unique($keys)))->get() as $freshRecord) {
+                    $freshKey = $freshRecord->getKey();
+
+                    if (is_int($freshKey) || is_string($freshKey)) {
+                        $freshByKey[$freshKey] = $freshRecord;
+                    }
+                }
+
+                foreach ($keys as $index => $key) {
+                    $freshRecord = $freshByKey[$key] ?? null;
+
+                    abort_unless(
+                        $freshRecord instanceof Model
+                        && $surfaceGate->authorizeFreshRecord($resource, $ability, $freshRecord, $context, $user)->allowed(),
+                        403,
+                    );
+
+                    $resolved[] = $chunkTableKeys[$index];
+                }
+            });
+        } else {
+            $selectionQuery->each(function (Model $record) use ($action, $livewire, &$resolved): void {
+                abort_unless($action->getIndividualRecordAuthorizationResponse($record)->allowed(), 403);
+                $resolved[] = $livewire->getTableRecordKey($record);
+            }, 100);
+        }
 
         if (! $tracking) {
             abort_unless(array_diff($selected, $resolved) === [], 403);
@@ -336,7 +401,46 @@ final class AuthorizesActions
      */
     private static function hasHooks(Action $action, array $hooks): bool
     {
-        return array_any($hooks, fn (string $hook): bool => new ReflectionProperty($action, $hook)->getValue($action) !== null);
+        return array_any($hooks, static fn (string $hook): bool => self::readProperty($action, $hook) !== null);
+    }
+
+    private static function usesDefaultIndividualAuthorization(BulkAction $action): bool
+    {
+        $resolver = self::readProperty($action, 'authorizeIndividualRecords');
+
+        if (! $resolver instanceof Closure) {
+            return false;
+        }
+
+        $scope = new ReflectionFunction($resolver)->getClosureScopeClass()?->getName();
+
+        return $scope === self::class || $scope === PackmanFilamentPlugin::class;
+    }
+
+    private static function bulkIndividualAbility(BulkAction $action): string
+    {
+        return match (true) {
+            $action instanceof DeleteBulkAction => 'delete',
+            $action instanceof ForceDeleteBulkAction => 'force_delete',
+            $action instanceof RestoreBulkAction => 'restore',
+            self::exports($action) => 'view',
+            default => self::ability($action),
+        };
+    }
+
+    private static function readProperty(object $target, string $property): mixed
+    {
+        $class = $target::class;
+
+        if (! array_key_exists($property, self::$reflectionProperties[$class] ?? [])) {
+            self::$reflectionProperties[$class][$property] = property_exists($target, $property)
+                ? new ReflectionProperty($target, $property)
+                : null;
+        }
+
+        $reflection = self::$reflectionProperties[$class][$property];
+
+        return $reflection?->getValue($target);
     }
 
     private static function writesOwnerRow(Action $action): bool

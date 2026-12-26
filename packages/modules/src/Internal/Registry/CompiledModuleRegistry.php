@@ -34,6 +34,9 @@ final class CompiledModuleRegistry implements EditionAwareModuleRegistry, Flusha
 
     private ?CompiledRegistry $registry = null;
 
+    /** @var array<string, array<string, array<string, true>>>|null */
+    private ?array $listenerIndex = null;
+
     /** @var array{modules: list<array<string, mixed>>, registry: array<array-key, mixed>}|null */
     private ?array $compiledPayload = null;
 
@@ -98,17 +101,12 @@ final class CompiledModuleRegistry implements EditionAwareModuleRegistry, Flusha
 
     public function compiled(): CompiledRegistry
     {
-        if ($this->registry !== null) {
-            return CompiledRegistry::fromArray($this->registry->toArray());
-        }
+        return $this->rawCompiled()->detachedCopy();
+    }
 
-        $data = $this->readCache();
-
-        if ($data === null) {
-            return $this->registry = CompiledRegistry::empty();
-        }
-
-        return $this->registry = CompiledRegistry::fromArray($data['registry']);
+    public function hasListener(string $module, string $event, string $listener): bool
+    {
+        return isset($this->listenerIndex()[$module][$event][$listener]);
     }
 
     /**
@@ -121,7 +119,43 @@ final class CompiledModuleRegistry implements EditionAwareModuleRegistry, Flusha
     {
         $this->modules = null;
         $this->registry = null;
+        $this->listenerIndex = null;
         $this->snapshotPinned = false;
+    }
+
+    private function rawCompiled(): CompiledRegistry
+    {
+        if ($this->registry !== null) {
+            return $this->registry;
+        }
+
+        $data = $this->readCache();
+
+        if ($data === null) {
+            return $this->registry = CompiledRegistry::empty();
+        }
+
+        return $this->registry = CompiledRegistry::fromArray($data['registry']);
+    }
+
+    /** @return array<string, array<string, array<string, true>>> */
+    private function listenerIndex(): array
+    {
+        if ($this->listenerIndex !== null) {
+            return $this->listenerIndex;
+        }
+
+        $index = [];
+
+        foreach ($this->rawCompiled()->listeners as $module => $events) {
+            foreach ($events as $event => $listeners) {
+                foreach ($listeners as $listener) {
+                    $index[$module][$event][$listener] = true;
+                }
+            }
+        }
+
+        return $this->listenerIndex = $index;
     }
 
     /** @return array<string, array{state: string, edition: string}> */

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Packman\Panels\Data\Panel;
 
 use Packman\Attributes\Api;
+use Packman\Panels\Data\Subjects\SubjectChain;
 
 /**
  * Headless form projection DTO carrying field values, inheritance metadata, bounds clamping, editability, and optimistic concurrency hash.
@@ -37,6 +38,7 @@ final readonly class PanelFormData
         public array $fields,
         public ?string $blockedReason = null,
         public ?string $editVersion = null,
+        public ?SubjectChain $subjectChain = null,
     ) {}
 
     /**

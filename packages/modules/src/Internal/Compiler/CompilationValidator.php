@@ -87,10 +87,10 @@ final class CompilationValidator
      */
     public function validateRequires(array $manifests, array $installedPackages): void
     {
-        $installed = [...$installedPackages, ...array_map(
+        $installed = array_flip([...$installedPackages, ...array_map(
             static fn (ModuleManifest $manifest): string => $manifest->composerName,
             $manifests,
-        )];
+        )]);
 
         foreach ($manifests as $manifest) {
             foreach ($manifest->requires as $dep) {
@@ -98,7 +98,7 @@ final class CompilationValidator
                     continue;
                 }
 
-                if (! in_array($dep->package, $installed, true)) {
+                if (! isset($installed[$dep->package])) {
                     throw CompilationException::unmetRequirement(composerName: $manifest->composerName, missingDependency: $dep->package);
                 }
             }
@@ -295,32 +295,37 @@ final class CompilationValidator
     {
         /** @var array<string, true> $visited */
         $visited = [];
+        /** @var array<string, true> $visiting */
+        $visiting = [];
 
         foreach (array_keys($graph) as $node) {
-            $this->visitGraphNode($node, [], $graph, $visited, $onCycle);
+            $this->visitGraphNode($node, $visiting, $graph, $visited, $onCycle);
         }
     }
 
     /**
-     * @param  list<string>  $path
+     * @param  array<string, true>  $visiting
      * @param  array<string, list<string>>  $graph
      * @param  array<string, true>  $visited
      * @param  callable(string, string): CompilationException  $onCycle
      */
-    private function visitGraphNode(string $node, array $path, array $graph, array &$visited, callable $onCycle): void
+    private function visitGraphNode(string $node, array &$visiting, array $graph, array &$visited, callable $onCycle): void
     {
-        if (in_array($node, $path, true)) {
-            throw $onCycle($node, implode(' -> ', [...$path, $node]));
+        if (isset($visiting[$node])) {
+            throw $onCycle($node, implode(' -> ', [...array_keys($visiting), $node]));
         }
 
         if (isset($visited[$node])) {
             return;
         }
 
+        $visiting[$node] = true;
+
         foreach ($graph[$node] ?? [] as $next) {
-            $this->visitGraphNode($next, [...$path, $node], $graph, $visited, $onCycle);
+            $this->visitGraphNode($next, $visiting, $graph, $visited, $onCycle);
         }
 
+        unset($visiting[$node]);
         $visited[$node] = true;
     }
 

@@ -14,14 +14,13 @@ use Packman\Errors\Enums\CoreErrorCode;
 use Packman\Errors\Exceptions\ProblemRegistryException;
 use Packman\Errors\Internal\ProblemContribution;
 use ReflectionClass;
-use WeakMap;
 
 /** Register during the owning service provider's register(), before the catalogue freezes at boot. */
 #[Spi(kind: SpiKind::Call, since: '1.0')]
 final class ProblemDefinitions
 {
-    /** @var WeakMap<Application, array<string, array{package: ?string, owner: ?string, psr4: array<string, list<string>>}>>|null */
-    private static ?WeakMap $manifestCache = null;
+    /** @var array<string, array{stamp: string, parsed: array{package: ?string, owner: ?string, psr4: array<string, list<string>>}}> */
+    private static array $manifestCache = [];
 
     /** @var array<class-string, string|false> */
     private static array $providerFiles = [];
@@ -39,7 +38,7 @@ final class ProblemDefinitions
             throw new ProblemRegistryException(errorCode: CoreErrorCode::RegistryFrozen, diagnostic: 'ERROR-REGISTRY-FROZEN');
         }
 
-        ['package' => $package, 'owner' => $owner, 'psr4' => $prefixes] = self::loadManifest($app, $composerManifest);
+        ['package' => $package, 'owner' => $owner, 'psr4' => $prefixes] = self::loadManifest($composerManifest);
 
         $owned = false;
         $sourceRoots = [];
@@ -86,32 +85,31 @@ final class ProblemDefinitions
     }
 
     /**
-     * @return WeakMap<Application, array<string, array{package: ?string, owner: ?string, psr4: array<string, list<string>>}>>
-     */
-    private static function manifestCache(): WeakMap
-    {
-        if (! self::$manifestCache instanceof WeakMap) {
-            /** @var WeakMap<Application, array<string, array{package: ?string, owner: ?string, psr4: array<string, list<string>>}>> $map */
-            $map = new WeakMap;
-            self::$manifestCache = $map;
-        }
-
-        return self::$manifestCache;
-    }
-
-    /**
      * @return array{package: ?string, owner: ?string, psr4: array<string, list<string>>}
      */
-    private static function loadManifest(Application $app, string $composerManifest): array
+    private static function loadManifest(string $composerManifest): array
     {
         $canonical = realpath($composerManifest);
+        $stamp = null;
 
         if ($canonical !== false) {
-            $cache = self::manifestCache();
-            $entries = $cache->offsetExists($app) ? $cache->offsetGet($app) : [];
+            clearstatcache(true, $canonical);
+            $stat = @stat($canonical);
 
-            if (isset($entries[$canonical])) {
-                return $entries[$canonical];
+            if ($stat !== false) {
+                $stamp = $stat['ino'].':'.$stat['mtime'].':'.$stat['size'];
+
+                if ($stat['mtime'] >= time() - 1) {
+                    $digest = @hash_file('xxh128', $canonical);
+
+                    if ($digest !== false) {
+                        $stamp .= ':'.$digest;
+                    }
+                }
+
+                if (isset(self::$manifestCache[$canonical]) && self::$manifestCache[$canonical]['stamp'] === $stamp) {
+                    return self::$manifestCache[$canonical]['parsed'];
+                }
             }
         }
 
@@ -152,11 +150,11 @@ final class ProblemDefinitions
             'psr4' => $psr4,
         ];
 
-        if ($canonical !== false) {
-            $cache = self::manifestCache();
-            $entries = $cache->offsetExists($app) ? $cache->offsetGet($app) : [];
-            $entries[$canonical] = $parsed;
-            $cache->offsetSet($app, $entries);
+        if ($canonical !== false && $stamp !== null) {
+            self::$manifestCache[$canonical] = [
+                'stamp' => $stamp,
+                'parsed' => $parsed,
+            ];
         }
 
         return $parsed;

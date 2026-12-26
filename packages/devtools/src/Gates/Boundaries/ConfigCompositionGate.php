@@ -63,6 +63,12 @@ final readonly class ConfigCompositionGate implements QualityGate
                     continue;
                 }
 
+                $raw = $this->walker->rawContents($file);
+
+                if ($raw === null || preg_match('/\b(?:config|env)\s*\(|\bConfig\s*::/i', $raw) !== 1) {
+                    continue;
+                }
+
                 $ast = $this->walker->parseAst($file);
 
                 if ($ast === null) {

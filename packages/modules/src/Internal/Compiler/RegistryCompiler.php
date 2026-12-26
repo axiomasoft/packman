@@ -85,15 +85,15 @@ final readonly class RegistryCompiler implements ModuleCompilation
      */
     public function compile(array $manifests, ?array $installedPackages = null, ?callable $onStage = null, ?array $installedVersions = null): CompiledRegistry
     {
+        $versions = $installedVersions ?? InstalledPackages::discoverVersions($this->installedJsonPath);
         $this->validator->validateRequiredFields($manifests);
         $this->validator->validateExtenderSet($manifests);
         $this->validator->validateTablePrefixes($manifests);
-        $this->validator->validateRequires(manifests: $manifests, installedPackages: $installedPackages ?? InstalledPackages::discover($this->installedJsonPath));
+        $this->validator->validateRequires(manifests: $manifests, installedPackages: $installedPackages ?? array_keys($versions));
         $this->validator->validateDependencyGraph($manifests);
 
         usort($manifests, static fn (ModuleManifest $left, ModuleManifest $right): int => $left->composerName <=> $right->composerName);
 
-        $versions = $installedVersions ?? InstalledPackages::discoverVersions($this->installedJsonPath);
         ['records' => $normalized, 'extenderKeys' => $extenderKeys] = $this->normalizer->normalize(manifests: $manifests, versions: $versions);
         $this->validator->validateNormalizedIdentities($normalized);
         $applied = $this->validator->applyReplacements(records: $normalized, manifests: $manifests);

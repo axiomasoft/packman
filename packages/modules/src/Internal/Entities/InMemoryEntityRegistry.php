@@ -7,6 +7,7 @@ namespace Packman\Modules\Internal\Entities;
 use Closure;
 use Packman\Attributes\Internal;
 use Packman\Context\Contracts\ContextScopeInterface;
+use Packman\Modules\Contracts\Entities\EntityActivationLookup;
 use Packman\Modules\Contracts\Entities\MutableEntityRegistry;
 use Packman\Modules\Data\Entities\EntityDefinition;
 use Packman\Modules\Enums\Entities\Capability;
@@ -20,12 +21,15 @@ use Packman\Modules\Exceptions\Entities\RegistryFrozen;
  * once RegistryCompiler exists.
  */
 #[Internal]
-final class InMemoryEntityRegistry implements MutableEntityRegistry
+final class InMemoryEntityRegistry implements EntityActivationLookup, MutableEntityRegistry
 {
     private bool $frozen = false;
 
     /** @var array<string, EntityDefinition> */
     private array $entities = [];
+
+    /** @var array<class-string, EntityDefinition> */
+    private array $byModel = [];
 
     /** @var Closure(string, ContextScopeInterface):bool */
     private readonly Closure $moduleActive;
@@ -53,6 +57,7 @@ final class InMemoryEntityRegistry implements MutableEntityRegistry
         }
 
         $this->entities[$definition->handle] = $definition;
+        $this->byModel[$definition->model] ??= $definition;
     }
 
     public function freeze(): void
@@ -68,6 +73,13 @@ final class InMemoryEntityRegistry implements MutableEntityRegistry
     public function has(string $handle): bool
     {
         return isset($this->entities[$handle]);
+    }
+
+    public function isEntityActive(string $handle, ContextScopeInterface $ctx): bool
+    {
+        $definition = $this->entities[$handle] ?? null;
+
+        return $definition !== null && ($this->moduleActive)($definition->module, $ctx);
     }
 
     public function all(?ContextScopeInterface $ctx = null): array
@@ -104,12 +116,6 @@ final class InMemoryEntityRegistry implements MutableEntityRegistry
 
     public function forModel(string $modelClass): ?EntityDefinition
     {
-        foreach ($this->entities as $definition) {
-            if ($definition->model === $modelClass) {
-                return $definition;
-            }
-        }
-
-        return null;
+        return $this->byModel[$modelClass] ?? null;
     }
 }

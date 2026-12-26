@@ -121,7 +121,7 @@ final readonly class FilamentContext
      */
     public function excludes(string $surface, string $class): bool
     {
-        return in_array($class, $this->plugin->getExclude()[$surface], true);
+        return isset(PluginLookupCache::excludeSet($this->plugin)[$surface][$class]);
     }
 
     public function guardPanel(): ?string
@@ -214,13 +214,20 @@ final readonly class FilamentContext
      */
     public static function relationResource(string $relationManager): ?string
     {
+        /** @var array<class-string, class-string<FilamentResource>|null> $cache */
+        static $cache = [];
+
+        if (array_key_exists($relationManager, $cache)) {
+            return $cache[$relationManager];
+        }
+
         $resource = $relationManager::getRelatedResource();
 
         if ($resource === null && property_exists($relationManager, 'packmanResource')) {
             $resource = new ReflectionProperty($relationManager, 'packmanResource')->getValue();
         }
 
-        return is_string($resource) && self::authorizes($resource) ? $resource : null;
+        return $cache[$relationManager] = is_string($resource) && self::authorizes($resource) ? $resource : null;
     }
 
     /**
@@ -264,14 +271,21 @@ final readonly class FilamentContext
      */
     public static function relationAbility(string $manager): string
     {
+        /** @var array<class-string, string> $cache */
+        static $cache = [];
+
+        if (isset($cache[$manager])) {
+            return $cache[$manager];
+        }
+
         if (! property_exists($manager, 'packmanRelationAbility')) {
-            return 'update';
+            return $cache[$manager] = 'update';
         }
 
         $ability = new ReflectionProperty($manager, 'packmanRelationAbility')->getValue();
 
         if ($ability === null) {
-            return 'update';
+            return $cache[$manager] = 'update';
         }
 
         if (! is_string($ability) || preg_match('/\A[a-z][a-z0-9_]*\z/', $ability) !== 1) {
@@ -280,7 +294,7 @@ final readonly class FilamentContext
             );
         }
 
-        return $ability;
+        return $cache[$manager] = $ability;
     }
 
     /**
@@ -324,14 +338,21 @@ final readonly class FilamentContext
      */
     private static function keyOverride(string $class): ?string
     {
+        /** @var array<class-string, ?string> $cache */
+        static $cache = [];
+
+        if (array_key_exists($class, $cache)) {
+            return $cache[$class];
+        }
+
         if (! property_exists($class, 'packmanKey')) {
-            return null;
+            return $cache[$class] = null;
         }
 
         $key = new ReflectionProperty($class, 'packmanKey')->getValue();
 
         if ($key === null) {
-            return null;
+            return $cache[$class] = null;
         }
 
         if (! is_string($key) || $key === '') {
@@ -344,6 +365,6 @@ final readonly class FilamentContext
             }
         }
 
-        return $key;
+        return $cache[$class] = $key;
     }
 }

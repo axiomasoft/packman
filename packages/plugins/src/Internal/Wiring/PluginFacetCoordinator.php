@@ -31,6 +31,9 @@ use WeakMap;
 #[Internal]
 final class PluginFacetCoordinator
 {
+    /** @var array<class-string, bool> */
+    private static array $zeroArgInstantiable = [];
+
     private bool $resolvingGates = false;
 
     /** @var array<string, true> */
@@ -38,6 +41,12 @@ final class PluginFacetCoordinator
 
     /** @var array<string, true> */
     private array $activePlugins = [];
+
+    /** @var array<class-string, ?string> plugin class => early-wired optionsClass (or null) */
+    private array $earlyConfigWired = [];
+
+    /** @var array<class-string, true> */
+    private array $earlyDiagnosticsWired = [];
 
     private bool $resolvingSchemaHooks = false;
 
@@ -211,19 +220,31 @@ final class PluginFacetCoordinator
                 if (! is_subclass_of($pluginClass, WithConfiguration::class)) {
                     continue;
                 }
-            } elseif (! is_subclass_of($pluginClass, WithConfiguration::class) && ! is_subclass_of($pluginClass, WithDiagnostics::class)) {
-                continue;
+
+                if (array_key_exists($pluginClass, $this->earlyConfigWired)) {
+                    if ($this->earlyConfigWired[$pluginClass] === $targetOptionsClass) {
+                        return;
+                    }
+
+                    continue;
+                }
+            } else {
+                $needsConfig = is_subclass_of($pluginClass, WithConfiguration::class)
+                    && ! array_key_exists($pluginClass, $this->earlyConfigWired);
+                $needsDiagnostics = is_subclass_of($pluginClass, WithDiagnostics::class)
+                    && ! isset($this->earlyDiagnosticsWired[$pluginClass]);
+
+                if (! $needsConfig && ! $needsDiagnostics) {
+                    continue;
+                }
             }
 
-            $reflection = new ReflectionClass($pluginClass);
-            $constructor = $reflection->getConstructor();
-
-            if ($reflection->isAbstract() || ($constructor !== null && $constructor->getNumberOfRequiredParameters() > 0)) {
+            if (! self::isZeroArgInstantiable($pluginClass)) {
                 continue;
             }
 
             try {
-                $candidate = new DiscoveredPlugin(PluginEntry::builtIn($pluginClass), $reflection->newInstance());
+                $candidate = new DiscoveredPlugin(PluginEntry::builtIn($pluginClass), new $pluginClass);
                 $id = $candidate->manifest->id;
             } catch (Throwable) {
                 continue;
@@ -262,27 +283,45 @@ final class PluginFacetCoordinator
             }
 
             if ($plugin instanceof WithConfiguration) {
-                ExtensionFacetRegistrar::registerConfiguration(
-                    app: $app,
-                    configRoot: $plugin->configRoot(),
-                    defaultConfigPath: $plugin->defaultConfigPath(),
-                    optionsClass: $plugin->optionsClass(),
-                    configSectionClass: $plugin->configSectionClass(),
-                );
+                $optionsClass = $plugin->optionsClass();
 
-                if ($targetOptionsClass !== null && $plugin->optionsClass() === $targetOptionsClass) {
+                if (! array_key_exists($pluginClass, $this->earlyConfigWired)) {
+                    ExtensionFacetRegistrar::registerConfiguration(
+                        app: $app,
+                        configRoot: $plugin->configRoot(),
+                        defaultConfigPath: $plugin->defaultConfigPath(),
+                        optionsClass: $optionsClass,
+                        configSectionClass: $plugin->configSectionClass(),
+                    );
+                    $this->earlyConfigWired[$pluginClass] = $optionsClass;
+                }
+
+                if ($targetOptionsClass !== null && $optionsClass === $targetOptionsClass) {
                     return;
                 }
             }
 
-            if ($targetOptionsClass === null && $plugin instanceof WithDiagnostics) {
+            if ($targetOptionsClass === null && $plugin instanceof WithDiagnostics && ! isset($this->earlyDiagnosticsWired[$pluginClass])) {
                 ExtensionFacetRegistrar::registerDiagnostics(
                     app: $app,
                     healthChecks: $plugin->healthChecks(),
                     problemProviders: $plugin->problemProviders(),
                     composerManifest: ExtensionFacetRegistrar::discoverComposerManifest($plugin::class),
                 );
+                $this->earlyDiagnosticsWired[$pluginClass] = true;
             }
         }
+    }
+
+    /** @param class-string $pluginClass */
+    private static function isZeroArgInstantiable(string $pluginClass): bool
+    {
+        return self::$zeroArgInstantiable[$pluginClass] ??= (static function (string $class): bool {
+            $reflection = new ReflectionClass($class);
+            $constructor = $reflection->getConstructor();
+
+            return ! $reflection->isAbstract()
+                && ($constructor === null || $constructor->getNumberOfRequiredParameters() === 0);
+        })($pluginClass);
     }
 }

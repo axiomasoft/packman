@@ -27,7 +27,7 @@ final class ClassTraits
     {
         $name = is_object($class) ? $class::class : $class;
 
-        return in_array($trait, self::$uses[$name] ??= class_uses_recursive($name), true);
+        return isset((self::$uses[$name] ??= class_uses_recursive($name))[$trait]);
     }
 
     /**

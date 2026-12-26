@@ -2,19 +2,25 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Database\Eloquent\Relations\Relation;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Packman\Context\Contracts\ContextScopeInterface;
 use Packman\Context\Data\ScopeRef;
 use Packman\Modules\Contracts\Definition\ModuleDefinition;
 use Packman\Modules\Contracts\Entities\EntityRegistry;
+use Packman\Modules\Contracts\Registry\ModuleRegistry;
 use Packman\Modules\Contracts\Registry\ModuleRegistryCache;
 use Packman\Modules\Contracts\Registry\ModuleStateReader;
 use Packman\Modules\Data\Compiler\CompiledModule;
 use Packman\Modules\Data\Compiler\CompiledRegistry;
 use Packman\Modules\Data\Compiler\CompiledSettingDefault;
 use Packman\Modules\Data\Entities\Entity;
+use Packman\Modules\Data\Entities\EntityDefinition;
 use Packman\Modules\Data\Entities\FieldDefinition;
 use Packman\Modules\Data\Extenders\Menu;
 use Packman\Modules\Data\Extenders\Permissions;
@@ -26,7 +32,9 @@ use Packman\Modules\Exceptions\Compiler\CompilationException;
 use Packman\Modules\Exceptions\Registry\ModuleNotFound;
 use Packman\Modules\Internal\Compiler\RegistryCompiler;
 use Packman\Modules\Internal\Discovery\ModuleDiscovery;
+use Packman\Modules\Internal\Entities\InMemoryEntityRegistry;
 use Packman\Modules\Internal\Gate\AllowAllActivationGate;
+use Packman\Modules\Internal\Lifecycle\DatabaseModuleStateReader;
 use Packman\Modules\Internal\Registry\ArrayModuleStateReader;
 use Packman\Modules\Internal\Registry\CompiledModuleRegistry;
 use Packman\Modules\Internal\Registry\RepositoryModuleRegistryCache;
@@ -605,4 +613,154 @@ it('resolves the enabled-set cache inside the current host scope', function (): 
         ->and($read('cached')['acme/module']['edition'])->toBe('first');
     Cache::forgetDriver('scoped');
     expect($read('second')['acme/module']['edition'])->toBe('second');
+});
+
+it('returns detached compiled copies without mutating cached extenders and resolves listeners in O(1)', function (): void {
+    $path = tempnam(sys_get_temp_dir(), 'packman_detach_');
+    assert(is_string($path));
+
+    try {
+        $compiled = new CompiledRegistry(
+            entities: [],
+            entityFields: [],
+            permissions: [Permissions::group('deal', ['view'])],
+            api: [],
+            filament: [],
+            menu: [Menu::item('app', 'crm.deals')->label('Deals')],
+            routes: [],
+            workflow: [],
+            listeners: [
+                'packman/alpha' => [
+                    stdClass::class => [Widget::class],
+                ],
+            ],
+        );
+
+        CompiledModuleRegistry::writeAtomic($path, [new CompiledModule('packman/alpha', 'Alpha', 'alp', [], [], [])], $compiled);
+        $registry = newModuleRegistry($path, new ArrayModuleStateReader);
+
+        $first = $registry->compiled();
+        $firstMenu = $first->menu[0];
+        $firstMenu->label = 'Mutated First';
+        $firstPermissions = $first->permissions[0];
+        $firstPermissions->actions = ['hacked'];
+
+        $second = $registry->compiled();
+        expect($second)->not->toBe($first)
+            ->and($second->menu[0]->label)->toBe('Deals')
+            ->and($second->permissions[0]->actions)->toBe(['view'])
+            ->and($registry->hasListener('packman/alpha', stdClass::class, Widget::class))->toBeTrue()
+            ->and($registry->hasListener('packman/alpha', stdClass::class, stdClass::class))->toBeFalse()
+            ->and($registry->hasListener('packman/beta', stdClass::class, Widget::class))->toBeFalse();
+
+        // Recompiling + flush() drops the cached listener index and picks up changes.
+        CompiledModuleRegistry::writeAtomic($path, [new CompiledModule('packman/alpha', 'Alpha', 'alp', [], [], [])], CompiledRegistry::empty());
+        $registry->flush();
+
+        expect($registry->hasListener('packman/alpha', stdClass::class, Widget::class))->toBeFalse();
+    } finally {
+        @unlink($path);
+    }
+});
+
+it('defaults CompiledModule panelProviders to an empty list when loading legacy compiled payloads', function (): void {
+    $legacy = CompiledModule::fromArray([
+        'composerName' => 'packman/legacy',
+        'title' => 'Legacy',
+        'tablePrefix' => 'leg',
+        'requires' => [],
+        'editions' => [],
+        'components' => [],
+    ]);
+
+    expect($legacy->panelProviders)->toBe([]);
+});
+
+it('executes O(1) queries for EntityRegistry::all($ctx) across 15 modules and skips hasTable() in DatabaseModuleStateReader::versionFor()', function (): void {
+    Schema::dropIfExists('mod_modules');
+    Schema::dropIfExists('mod_lifecycle_log');
+
+    $reader = new DatabaseModuleStateReader(resolve(ConnectionResolverInterface::class));
+    $ctx = new ScopeRef('tenant-perf');
+
+    // Missing lifecycle_log table returns 0 cleanly without aborting.
+    expect($reader->versionFor($ctx))->toBe(0);
+
+    Schema::create('mod_modules', function (Blueprint $table): void {
+        $table->string('name')->primary();
+        $table->string('state');
+        $table->string('edition')->default('standard');
+    });
+    Schema::create('mod_lifecycle_log', function (Blueprint $table): void {
+        $table->increments('id');
+        $table->string('module_name');
+    });
+
+    $path = tempnam(sys_get_temp_dir(), 'packman_entity_perf_');
+    assert(is_string($path));
+
+    try {
+        $compiledModules = [];
+        for ($i = 1; $i <= 15; $i++) {
+            $name = sprintf('acme/mod-%02d', $i);
+            $compiledModules[] = new CompiledModule($name, 'Mod '.$i, sprintf('m%02d', $i), [], [], []);
+            DB::table('mod_modules')->insert([
+                'name' => $name,
+                'state' => $i <= 12 ? 'enabled' : 'disabled',
+                'edition' => 'standard',
+            ]);
+        }
+        DB::table('mod_lifecycle_log')->insert(['module_name' => 'acme/mod-01']);
+
+        CompiledModuleRegistry::writeAtomic($path, $compiledModules, CompiledRegistry::empty());
+        $moduleRegistry = newModuleRegistry($path, $reader);
+
+        $this->app->instance(ModuleRegistry::class, $moduleRegistry);
+        $this->app->forgetInstance(InMemoryEntityRegistry::class);
+        $this->app->forgetInstance(EntityRegistry::class);
+
+        $entities = $this->app->make(InMemoryEntityRegistry::class);
+        for ($i = 1; $i <= 15; $i++) {
+            $entities->register(new EntityDefinition(
+                handle: sprintf('m%02d.item', $i),
+                model: $i === 1 ? Widget::class : stdClass::class,
+                table: sprintf('m%02d_items', $i),
+                module: sprintf('acme/mod-%02d', $i),
+                labelSingular: 'Item '.$i,
+                labelPlural: 'Items '.$i,
+                capabilities: [],
+                fields: [],
+                titleAttribute: null,
+            ));
+        }
+
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+
+        $active = $entities->all($ctx);
+        $queries = DB::getQueryLog();
+
+        DB::disableQueryLog();
+
+        expect($active)->toHaveCount(12)
+            ->and(count($queries))->toBeLessThanOrEqual(3)
+            ->and($entities->forModel(Widget::class)?->handle)->toBe('m01.item')
+            ->and($entities->isEntityActive('m01.item', $ctx))->toBeTrue()
+            ->and($entities->isEntityActive('m15.item', $ctx))->toBeFalse();
+
+        // Verify multi-process freshness (D39): a new lifecycle log row advances versionFor() immediately in 1 query (zero hasTable catalog probes).
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        $before = $reader->versionFor($ctx);
+        $versionQueries = DB::getQueryLog();
+        DB::disableQueryLog();
+
+        expect($before)->toBe(1)
+            ->and($versionQueries)->toHaveCount(1);
+
+        DB::table('mod_lifecycle_log')->insert(['module_name' => 'acme/mod-02']);
+        expect($reader->versionFor($ctx))->toBe(2);
+    } finally {
+        @unlink($path);
+    }
 });

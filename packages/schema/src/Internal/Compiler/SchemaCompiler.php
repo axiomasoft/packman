@@ -62,7 +62,7 @@ final class SchemaCompiler
             }
 
             $steps = $component->steps();
-            $problems = [...$problems, ...$this->stepProblems($id, $steps)];
+            array_push($problems, ...$this->stepProblems($id, $steps));
 
             $declared[$id] = [
                 'tables' => $tables,
@@ -78,7 +78,7 @@ final class SchemaCompiler
                 if (! isset($declared[$dependency])) {
                     $problems[] = "component [{$id}] depends on unknown component [{$dependency}]";
                 } elseif ($component['steps'] !== [] && $declared[$dependency]['steps'] !== []) {
-                    $problems = [...$problems, ...$this->orderProblems($id, $component['steps'], $dependency, $declared[$dependency]['steps'])];
+                    array_push($problems, ...$this->orderProblems($id, $component['steps'], $dependency, $declared[$dependency]['steps']));
                 }
             }
         }
@@ -125,6 +125,8 @@ final class SchemaCompiler
 
             $schemaSpaces[$space->id] = $space;
             $applicable[$space->id] = [];
+            /** @var array<string, true> $applicableSet */
+            $applicableSet = [];
 
             foreach ($order as $componentId) {
                 if (! $declared[$componentId]['instance']->appliesTo($space)) {
@@ -132,6 +134,7 @@ final class SchemaCompiler
                 }
 
                 $applicable[$space->id][] = $componentId;
+                $applicableSet[$componentId] = true;
 
                 foreach ($declared[$componentId]['tables'] as $logical) {
                     $physical = $space->databaseTable($logical);
@@ -146,14 +149,14 @@ final class SchemaCompiler
 
             foreach ($applicable[$space->id] as $componentId) {
                 foreach ($declared[$componentId]['depends_on'] as $dependency) {
-                    if (isset($declared[$dependency]) && ! in_array($dependency, $applicable[$space->id], true)) {
+                    if (isset($declared[$dependency]) && ! isset($applicableSet[$dependency])) {
                         $problems[] = "space [{$space->id}]: component [{$componentId}] applies but its dependency [{$dependency}] does not";
                     }
                 }
             }
         }
 
-        $problems = [...$problems, ...StorageCollisionDetector::problems($claims)];
+        array_push($problems, ...StorageCollisionDetector::problems($claims));
 
         if ($problems !== []) {
             throw InvalidSchemaException::fromProblems($problems);

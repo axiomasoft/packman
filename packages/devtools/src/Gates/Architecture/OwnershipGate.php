@@ -62,8 +62,10 @@ final readonly class OwnershipGate implements QualityGate
         $internalOwners = $this->internalOwners($context, $violations);
 
         if ($context->config->disallowInternalCrossImports()) {
-            /** @var array<string, list<string>> $internalByFile */
+            /** @var array<string, array<string, true>> $internalByFile */
             $internalByFile = [];
+            /** @var array<string, ?string> $sourceFileByFqcn */
+            $sourceFileByFqcn = [];
             foreach ($context->config->packages as $package) {
                 $srcDir = $context->packageDirectory($package).'/src';
                 foreach ($this->walker->phpFiles($srcDir) as $file) {
@@ -83,13 +85,19 @@ final readonly class OwnershipGate implements QualityGate
                             continue;
                         }
 
-                        $source = $this->sourceFile($fqcn, $owner, $context);
-                        $internal = str_contains('\\'.$fqcn, '\\Internal\\')
-                            || ($source === null && str_contains('\\'.$fqcn.'\\', '\\Internal\\'));
+                        $internal = str_contains('\\'.$fqcn, '\\Internal\\');
 
-                        if (! $internal && $source !== null) {
-                            $internalByFile[$source] ??= $this->walker->internalSymbols($source);
-                            $internal = in_array($fqcn, $internalByFile[$source], true);
+                        if (! $internal) {
+                            $source = array_key_exists($fqcn, $sourceFileByFqcn)
+                                ? $sourceFileByFqcn[$fqcn]
+                                : ($sourceFileByFqcn[$fqcn] = $this->sourceFile($fqcn, $owner, $context));
+
+                            if ($source === null) {
+                                $internal = str_contains('\\'.$fqcn.'\\', '\\Internal\\');
+                            } else {
+                                $internalByFile[$source] ??= array_fill_keys($this->walker->internalSymbols($source), true);
+                                $internal = isset($internalByFile[$source][$fqcn]);
+                            }
                         }
 
                         if ($internal) {

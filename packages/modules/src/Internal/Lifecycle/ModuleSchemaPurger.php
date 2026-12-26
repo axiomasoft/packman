@@ -95,11 +95,14 @@ final readonly class ModuleSchemaPurger
                     $this->quoteIdentifier($table),
                 ));
 
-                foreach ($this->partitionDescendants($table, 'p') as $descendant) {
+                $descendants = $this->partitionDescendants($table, 'p');
+                $foreignClaimed = $this->foreignClaimedReferences($module, 'table', array_column($descendants, 'name'));
+
+                foreach ($descendants as $descendant) {
                     if (
                         $descendant['schema_name'] !== $descendant['current_schema']
                         || ! isset($ownedTables[$descendant['name']])
-                        || $this->isClaimedByAnotherModule($module, 'table', $descendant['name'])
+                        || isset($foreignClaimed[$descendant['name']])
                     ) {
                         throw new LogicException(sprintf(
                             'Cannot purge module [%s]: partitioned table [%s] has unowned partition [%s.%s].',
@@ -206,10 +209,13 @@ final readonly class ModuleSchemaPurger
                         $this->quoteIdentifier($relation->table_name),
                     ));
 
-                    foreach ($this->partitionDescendants($index, 'I') as $descendant) {
+                    $descendants = $this->partitionDescendants($index, 'I');
+                    $foreignClaimed = $this->foreignClaimedReferences($module, 'index', array_column($descendants, 'name'));
+
+                    foreach ($descendants as $descendant) {
                         if (
                             $descendant['schema_name'] !== $descendant['current_schema']
-                            || $this->isClaimedByAnotherModule($module, 'index', $descendant['name'])
+                            || isset($foreignClaimed[$descendant['name']])
                         ) {
                             throw new LogicException(sprintf(
                                 'Cannot purge module [%s]: partitioned index [%s] has unowned partition index [%s.%s].',
@@ -301,6 +307,27 @@ final readonly class ModuleSchemaPurger
             ->where('reference', $reference)
             ->where('module_name', '!=', $module)
             ->exists();
+    }
+
+    /**
+     * @param  list<string>  $references
+     * @return array<string, true>
+     */
+    private function foreignClaimedReferences(string $module, string $recordType, array $references): array
+    {
+        if ($references === []) {
+            return [];
+        }
+
+        /** @var list<string> $foreign */
+        $foreign = $this->db()->table($this->recordsTable)
+            ->where('record_type', $recordType)
+            ->whereIn('reference', array_values(array_unique($references)))
+            ->where('module_name', '!=', $module)
+            ->pluck('reference')
+            ->all();
+
+        return array_fill_keys($foreign, true);
     }
 
     private function quoteIdentifier(string $identifier): string
