@@ -10,12 +10,12 @@ Every package in `packman.json` declares one of the four architecture profiles v
 
 | Profile | `composer_type` | `allow_laravel_required` | `require_php_api_manifest` | `provider_max_lines` | `require_readme` / `require_changelog` | Intended Role |
 |:--|:--|:--|:--|:--|:--|:--|
-| **`php-library`** | `library` | `false` | `true` | `80` | `true` / `true` | Pure PHP 8.4+ libraries and the `axiomasoft/packman` kernel (`L1`). |
+| **`php-library`** | `library` | `false` | `true` | `80` | `true` / `true` | Pure PHP 8.5+ libraries and the `axiomasoft/packman` kernel (`L1`). |
 | **`laravel-package`** | `library` | `true` | `true` | `80` | `true` / `true` | Laravel packages, stateless plugins (`packman-plugins`), schema, panels, filament integration, and dev tools. |
 | **`modular-platform`** | `library` | `true` | `true` | `80` | `true` / `true` | Runtime Composer-discovered module platforms (`packman-modules`). |
 | **`product`** | `project` | `true` | `false` | `120` | `true` / `false` | Application composition roots. |
 
-Scaffolding (`./bin/php84 bin/packman make <profile> <name>`) additionally exposes four stub templates in `Packman\DevTools\Scaffold\Layout`: `php-library`, `laravel-package`, `packman-plugin`, and `packman-module`.
+Scaffolding (`./bin/php85 bin/packman make <profile> <name>`) additionally exposes four stub templates in `Packman\DevTools\Scaffold\Layout`: `php-library`, `laravel-package`, `packman-plugin`, and `packman-module`.
 
 ---
 

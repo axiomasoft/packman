@@ -33,7 +33,7 @@ Generate a code-only extension in a Composer project with `vendor/bin/packman ma
 
 GitHub Actions (`.github/workflows/ci.yml`) runs the static checks, both database lanes, the consumer fixtures, and `composer audit`. Dependabot is not configured. Development setup is in [CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
-`./bin/php84 python3 scripts/verify-ecosystem.py` verifies archived snapshots of all nine
+`./bin/php85 python3 scripts/verify-ecosystem.py` verifies archived snapshots of all nine
 real consumers with ordinary Laravel discovery, simultaneous hosts, a Corex Media/Vaulter
 operation and an existing application's upgrade. See the
 [verified scope and limits](docs/architecture/quality-gates.md#4-local-ecosystem-compatibility).

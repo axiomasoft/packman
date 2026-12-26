@@ -8,8 +8,8 @@ use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
 
 /**
- * `SET` держит состояние в сессии, которую transaction pooling отдаёт
- * другому клиенту после коммита. Легален только `SET LOCAL` в транзакции.
+ * `SET` mutates session state that transaction pooling hands off to another
+ * client after commit. Only `SET LOCAL` inside a transaction is allowed.
  */
 #[Spi(kind: SpiKind::Call, since: '1.0')]
 final class NoSetWithoutLocalRule extends AbstractDatabaseCallRule

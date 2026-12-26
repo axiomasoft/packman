@@ -8,9 +8,11 @@ use Illuminate\Support\ServiceProvider;
 use Override;
 use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
+use Packman\Errors\Laravel\ProblemDefinitions;
 use Packman\Foundation\Concerns\RegistersPackageRegistrars;
 use Packman\Foundation\Contracts\PackageRegistrar;
 use Packman\Panels\Internal\Configuration\PanelsSchemaSets;
+use Packman\Panels\Internal\Errors\PanelsProblemDefinitions;
 use Packman\Panels\SavedViews\Laravel\SavedViewsBindingsRegistrar;
 use Packman\Schema\Contracts\Migration\SchemaSetProvider;
 
@@ -31,6 +33,12 @@ final class PanelsServiceProvider extends ServiceProvider
         if (interface_exists(SchemaSetProvider::class)) {
             $this->app->tag([PanelsSchemaSets::class], SchemaSetProvider::class);
         }
+
+        ProblemDefinitions::register(
+            app: $this->app,
+            composerManifest: __DIR__.'/../../composer.json',
+            provider: PanelsProblemDefinitions::class,
+        );
 
         $this->mergeConfigFrom(__DIR__.'/../../config/packman-panels.php', 'packman-panels');
         $this->registerPackageRegistrars();

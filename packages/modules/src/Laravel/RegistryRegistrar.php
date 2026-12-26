@@ -13,6 +13,7 @@ use Illuminate\Foundation\Application as FoundationApplication;
 use Override;
 use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
+use Packman\Config\Laravel\ConfigSectionRegistration;
 use Packman\Foundation\Concerns\RegistersNothingOnBoot;
 use Packman\Foundation\Contracts\PackageRegistrar;
 use Packman\Modules\Contracts\Compiler\FieldCastRegistry;
@@ -50,16 +51,15 @@ final class RegistryRegistrar implements PackageRegistrar
     #[Override]
     public function register(Application $app): void
     {
-        $app->singleton(ModulesOptions::class, static function (Application $app): ModulesOptions {
-            $config = $app->make(Repository::class);
-            $primary = (array) $config->get('modules', []);
-            $scoped = (array) $config->get('packman.modules', []);
+        $app->singleton(ModulesOptions::class, static fn (Application $app): ModulesOptions => self::resolveOptions($app));
 
-            // Lists replace the complete discovery policy, including each path's segments.
-            $discovery = array_intersect_key($scoped, array_flip(['package_types', 'extra_keys']));
-
-            return ModulesOptions::fromArray($discovery + array_replace_recursive($primary, $scoped));
-        });
+        ConfigSectionRegistration::registerValidator(
+            $app,
+            ModulesOptions::class,
+            static function () use ($app): void {
+                self::resolveOptions($app);
+            },
+        );
 
         $app->singletonIf(FieldCastRegistry::class, FieldCastMap::class);
         $app->bindIf(ModuleCompilation::class, RegistryCompiler::class);
@@ -129,6 +129,22 @@ final class RegistryRegistrar implements PackageRegistrar
                 installedJsonPath: $app->basePath(self::INSTALLED_JSON),
             );
         });
+    }
+
+    private static function resolveOptions(Application $app): ModulesOptions
+    {
+        if (! $app->bound(Repository::class)) {
+            return ModulesOptions::fromArray([]);
+        }
+
+        $config = $app->make(Repository::class);
+        $primary = (array) $config->get('modules', []);
+        $scoped = (array) $config->get('packman.modules', []);
+
+        // Lists replace the complete discovery policy, including each path's segments.
+        $discovery = array_intersect_key($scoped, array_flip(['package_types', 'extra_keys']));
+
+        return ModulesOptions::fromArray($discovery + array_replace_recursive($primary, $scoped));
     }
 
     /**

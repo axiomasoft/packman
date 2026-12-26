@@ -2,7 +2,7 @@
 
 Packman standardizes package diagnostics on backed `Packman\Errors\Contracts\ErrorCode` enums, `ErrorDescriptor`, `CodedException`, `ProblemDefinition`, and `CompiledProblemRegistry` with RFC 9457 URN prefix `urn:packman:problem:`.
 
-Each package's generated machine-readable catalog lives at `packages/<pkg>/resources/contracts/error-codes.json` (`schema: "packman-error-codes/1"`) and is verified by `ErrorRegistryGate` (`./bin/php84 composer error-codes`).
+Each package's generated machine-readable catalog lives at `packages/<pkg>/resources/contracts/error-codes.json` (`schema: "packman-error-codes/1"`) and is verified by `ErrorRegistryGate` (`./bin/php85 composer error-codes`).
 
 ---
 

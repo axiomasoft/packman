@@ -171,28 +171,13 @@ final readonly class DefaultFilamentSurfaceGate implements FilamentSurfaceGate
         FilamentPanelPlugin $plugin,
         ?Closure $otherwise = null,
     ): Response {
-        $fallback = $otherwise ?? Response::allow(...);
-        $context = FilamentContext::current();
-
-        if ($context === null || $context->excludes('pages', $page)) {
-            return $fallback();
-        }
-
-        $user = Filament::auth()->user();
-
-        if ($plugin->isEnforced() && ($user === null || ! $this->guardPanelAllows($plugin, 'view', $user))) {
-            return self::refused(FilamentErrorCode::AuthorizationDenied);
-        }
-
-        $key = $context->pageKey($page);
-
-        if ($this->gate->has($key)) {
-            return $user === null
-                ? self::refused(FilamentErrorCode::AuthorizationDenied)
-                : $this->gate->forUser($user)->inspect($key);
-        }
-
-        return $plugin->isEnforced() ? self::refused(FilamentErrorCode::AuthorizationDenied) : $fallback();
+        return $this->authorizeSimpleSurface(
+            group: 'pages',
+            surface: $page,
+            keyResolver: static fn (FilamentContext $context): string => $context->pageKey($page),
+            plugin: $plugin,
+            otherwise: $otherwise,
+        );
     }
 
     /**
@@ -205,10 +190,31 @@ final readonly class DefaultFilamentSurfaceGate implements FilamentSurfaceGate
         FilamentPanelPlugin $plugin,
         ?Closure $otherwise = null,
     ): Response {
+        return $this->authorizeSimpleSurface(
+            group: 'widgets',
+            surface: $widget,
+            keyResolver: static fn (FilamentContext $context): string => $context->widgetKey($widget),
+            plugin: $plugin,
+            otherwise: $otherwise,
+        );
+    }
+
+    /**
+     * @param  'pages'|'widgets'  $group
+     * @param  Closure(FilamentContext): string  $keyResolver
+     * @param  (Closure(): Response)|null  $otherwise
+     */
+    private function authorizeSimpleSurface(
+        string $group,
+        string $surface,
+        Closure $keyResolver,
+        FilamentPanelPlugin $plugin,
+        ?Closure $otherwise,
+    ): Response {
         $fallback = $otherwise ?? Response::allow(...);
         $context = FilamentContext::current();
 
-        if ($context === null || $context->excludes('widgets', $widget)) {
+        if ($context === null || $context->excludes($group, $surface)) {
             return $fallback();
         }
 
@@ -218,7 +224,7 @@ final readonly class DefaultFilamentSurfaceGate implements FilamentSurfaceGate
             return self::refused(FilamentErrorCode::AuthorizationDenied);
         }
 
-        $key = $context->widgetKey($widget);
+        $key = $keyResolver($context);
 
         if ($this->gate->has($key)) {
             return $user === null
@@ -306,9 +312,7 @@ final readonly class DefaultFilamentSurfaceGate implements FilamentSurfaceGate
             return false;
         }
 
-        $camel = (str_contains($ability, '-') || str_contains($ability, '_')) ? Str::camel($ability) : $ability;
-
-        return method_exists($policy, $ability) || method_exists($policy, $camel) ? null : false;
+        return self::resolvePolicyMethod($policy, $ability) !== null ? null : false;
     }
 
     /**
@@ -374,11 +378,7 @@ final readonly class DefaultFilamentSurfaceGate implements FilamentSurfaceGate
         $entryPermission = $panel->entry();
 
         if ($entryPermission !== null) {
-            $key = match (true) {
-                is_string($entryPermission) => $entryPermission,
-                $entryPermission instanceof BackedEnum => (string) $entryPermission->value,
-                default => $entryPermission->name,
-            };
+            $key = self::actionName($entryPermission);
 
             if (! $this->gate->has($key) || $this->gate->forUser($user)->denies($key)) {
                 return false;
@@ -498,19 +498,7 @@ final readonly class DefaultFilamentSurfaceGate implements FilamentSurfaceGate
 
     private function resolveGateAbility(string $actionName): ?string
     {
-        if ($this->gate->has($actionName)) {
-            return $actionName;
-        }
-
-        if (str_contains($actionName, '_') || str_contains($actionName, '-')) {
-            $camel = Str::camel($actionName);
-
-            if ($this->gate->has($camel)) {
-                return $camel;
-            }
-        }
-
-        return null;
+        return self::resolveCamelMatch($actionName, $this->gate->has(...));
     }
 
     private static function actionName(string|UnitEnum $action): string
@@ -524,14 +512,20 @@ final readonly class DefaultFilamentSurfaceGate implements FilamentSurfaceGate
 
     private static function resolvePolicyMethod(object $policy, string $actionName): ?string
     {
-        if (method_exists($policy, $actionName)) {
-            return $actionName;
+        return self::resolveCamelMatch($actionName, static fn (string $candidate): bool => method_exists($policy, $candidate));
+    }
+
+    /** @param callable(string): bool $matcher */
+    private static function resolveCamelMatch(string $name, callable $matcher): ?string
+    {
+        if ($matcher($name)) {
+            return $name;
         }
 
-        if (str_contains($actionName, '_') || str_contains($actionName, '-')) {
-            $camel = Str::camel($actionName);
+        if (str_contains($name, '_') || str_contains($name, '-')) {
+            $camel = Str::camel($name);
 
-            if (method_exists($policy, $camel)) {
+            if ($matcher($camel)) {
                 return $camel;
             }
         }

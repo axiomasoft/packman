@@ -19,6 +19,7 @@ use Packman\Modules\Contracts\Lifecycle\ModuleLifecycle;
 use Packman\Modules\Contracts\Lifecycle\RecordsRegistrar;
 use Packman\Modules\Contracts\Registry\ModuleRegistry;
 use Packman\Modules\Contracts\Registry\ModuleStateReader;
+use Packman\Modules\Internal\Compiler\InstalledPackages;
 use Packman\Modules\Internal\Lifecycle\DatabaseModuleLifecycle;
 use Packman\Modules\Internal\Lifecycle\DatabaseModuleStateReader;
 use Packman\Modules\Internal\Lifecycle\DatabaseRecordsRegistrar;
@@ -104,32 +105,7 @@ final class LifecycleRegistrar implements PackageRegistrar
             }
         }
 
-        if (! is_file($installedJsonPath)) {
-            return ['codeVersions' => $codeVersions, 'migrationPaths' => $migrationPaths];
-        }
-
-        // Fail closed like ModuleDiscovery: a corrupt manifest must not silently reset every code version to 0.0.0.
-        /** @var mixed $data */
-        $data = json_decode((string) file_get_contents($installedJsonPath), associative: true, flags: JSON_THROW_ON_ERROR);
-
-        if (! is_array($data)) {
-            return ['codeVersions' => $codeVersions, 'migrationPaths' => $migrationPaths];
-        }
-
-        /** @var list<mixed> $packages */
-        $packages = is_array($data['packages'] ?? null) ? $data['packages'] : $data;
-
-        foreach ($packages as $package) {
-            if (! is_array($package)) {
-                continue;
-            }
-
-            $type = $package['type'] ?? null;
-
-            if (! is_string($type) || ! in_array($type, $packageTypes, true)) {
-                continue;
-            }
-
+        foreach (InstalledPackages::packagesOfTypes($installedJsonPath, $packageTypes) as $package) {
             $name = $package['name'] ?? null;
 
             if (! is_string($name)) {

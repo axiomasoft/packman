@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Packman\Schema\Internal\Compiler;
 
 use Packman\Attributes\Internal;
+use Packman\Foundation\DependencyOrder;
 use Packman\Schema\Contracts\Compiler\RetiresSteps;
 use Packman\Schema\Contracts\Compiler\SchemaComponent;
 use Packman\Schema\Contracts\Compiler\SchemaStep;
@@ -238,41 +239,26 @@ final class SchemaCompiler
     }
 
     /**
-     * Kahn's algorithm; among ready components the smallest id goes first.
+     * Kahn's algorithm via {@see DependencyOrder}; among ready components the smallest id goes first.
      *
      * @param  array<string, array{depends_on: list<string>, tables: list<string>, steps: array<string, class-string<SchemaStep>>, retired: array<string, string>, instance: SchemaComponent}>  $components
      * @return array{0: list<string>, 1: list<string>}
      */
     private function order(array $components): array
     {
-        $pending = [];
+        $dependencies = [];
 
         foreach ($components as $id => $component) {
-            $pending[$id] = array_values(array_filter($component['depends_on'], static fn (string $d): bool => isset($components[$d])));
+            $dependencies[$id] = array_values(array_filter(
+                $component['depends_on'],
+                static fn (string $dependency): bool => isset($components[$dependency]),
+            ));
         }
 
-        $order = [];
+        ksort($dependencies, SORT_STRING);
 
-        while ($pending !== []) {
-            $ready = array_keys(array_filter($pending, static fn (array $deps): bool => $deps === []));
+        $resolution = DependencyOrder::resolve($dependencies);
 
-            if ($ready === []) {
-                $left = array_keys($pending);
-                sort($left);
-
-                return [$order, $left];
-            }
-
-            sort($ready);
-            $next = $ready[0];
-            $order[] = $next;
-            unset($pending[$next]);
-
-            foreach ($pending as $id => $deps) {
-                $pending[$id] = array_values(array_diff($deps, [$next]));
-            }
-        }
-
-        return [$order, []];
+        return [$resolution->ordered, $resolution->blocked];
     }
 }

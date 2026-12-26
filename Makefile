@@ -1,7 +1,7 @@
 .PHONY: install lint lint-check analyse refactor refactor-check gate php-api error-codes config-schema ai-sync security-audit test test-parallel test-pg test-pg19 test-arch fixtures ci
 
-PHP84 := ./bin/php84
-COMPOSER := $(PHP84) composer
+PHP85 := ./bin/php85
+COMPOSER := $(PHP85) composer
 
 install:
 	$(COMPOSER) install
@@ -59,11 +59,11 @@ fixtures:
 	for dir in fixtures/*; do \
 		if [ -f "$$dir/composer.json" ]; then \
 			if [ -f "$$dir/composer.lock" ]; then \
-				$(PHP84) composer --working-dir="$$dir" install --no-interaction --prefer-dist || exit $$?; \
+				$(PHP85) composer --working-dir="$$dir" install --no-interaction --prefer-dist || exit $$?; \
 			else \
-				$(PHP84) composer --working-dir="$$dir" update --no-interaction --prefer-dist || exit $$?; \
+				$(PHP85) composer --working-dir="$$dir" update --no-interaction --prefer-dist || exit $$?; \
 			fi; \
-			$(PHP84) composer --working-dir="$$dir" test || exit $$?; \
+			$(PHP85) composer --working-dir="$$dir" test || exit $$?; \
 		fi; \
 	done
 

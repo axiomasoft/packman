@@ -11,6 +11,7 @@ use Illuminate\Contracts\Foundation\Application;
 use Override;
 use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
+use Packman\Config\Laravel\ConfigSectionRegistration;
 use Packman\Foundation\Contracts\PackageRegistrar;
 use Packman\Modules\Contracts\Definition\ModuleDiscovery;
 use Packman\Modules\Contracts\Entities\EntityRegistry;
@@ -45,13 +46,15 @@ final class PanelsBindingsRegistrar implements PackageRegistrar
     #[Override]
     public function register(Application $app): void
     {
-        $app->singleton(PanelsOptions::class, static function (Application $app): PanelsOptions {
-            $config = $app->make(Repository::class);
-            $primary = (array) $config->get('packman-panels', []);
-            $scoped = (array) $config->get('packman.panels', []);
+        $app->singleton(PanelsOptions::class, static fn (Application $app): PanelsOptions => self::resolveOptions($app));
 
-            return PanelsOptions::fromArray(array_replace_recursive($primary, $scoped));
-        });
+        ConfigSectionRegistration::registerValidator(
+            $app,
+            PanelsOptions::class,
+            static function () use ($app): void {
+                self::resolveOptions($app);
+            },
+        );
 
         $app->singleton(PanelRegistry::class, static function (Application $app): PanelRegistryImpl {
             $compiler = new PanelCompiler(static fn (): array => $app->make(PanelsOptions::class)->defaults);
@@ -231,6 +234,19 @@ final class PanelsBindingsRegistrar implements PackageRegistrar
         }
 
         return $app->make(PanelRegistry::class);
+    }
+
+    private static function resolveOptions(Application $app): PanelsOptions
+    {
+        if (! $app->bound(Repository::class)) {
+            return PanelsOptions::fromArray([]);
+        }
+
+        $config = $app->make(Repository::class);
+        $primary = (array) $config->get('packman-panels', []);
+        $scoped = (array) $config->get('packman.panels', []);
+
+        return PanelsOptions::fromArray(array_replace_recursive($primary, $scoped));
     }
 
     /** @return iterable<PanelProvider> */

@@ -68,7 +68,11 @@ final readonly class OwnershipGate implements QualityGate
                 $srcDir = $context->packageDirectory($package).'/src';
                 foreach ($this->walker->phpFiles($srcDir) as $file) {
                     $rel = $this->walker->relativePath($context->rootPath, $file);
-                    foreach ($this->walker->importedSymbols($file) as $fqcn) {
+                    $symbols = array_values(array_unique([
+                        ...$this->walker->importedSymbols($file),
+                        ...$this->walker->referencedSymbols($file),
+                    ]));
+                    foreach ($symbols as $fqcn) {
                         $owner = $context->owners->ownerOfClass($fqcn);
 
                         if ($owner instanceof PackageManifest && (
@@ -79,8 +83,9 @@ final readonly class OwnershipGate implements QualityGate
                             continue;
                         }
 
-                        $internal = str_contains('\\'.$fqcn, '\\Internal\\');
                         $source = $this->sourceFile($fqcn, $owner, $context);
+                        $internal = str_contains('\\'.$fqcn, '\\Internal\\')
+                            || ($source === null && str_contains('\\'.$fqcn.'\\', '\\Internal\\'));
 
                         if (! $internal && $source !== null) {
                             $internalByFile[$source] ??= $this->walker->internalSymbols($source);

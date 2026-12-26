@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Packman\Panels\Internal\Admission;
+namespace Packman\Panels\Internal\Errors;
 
 use Packman\Attributes\Internal;
 use Packman\Errors\Contracts\ProblemDefinitionProvider;

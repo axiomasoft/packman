@@ -11,6 +11,7 @@ use Illuminate\Contracts\Foundation\Application;
 use Override;
 use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
+use Packman\Config\Laravel\ConfigSectionRegistration;
 use Packman\Filament\Contracts\FilamentSurfaceGate;
 use Packman\Filament\Forms\BindingEditor;
 use Packman\Filament\Internal\Configuration\FilamentOptions;
@@ -31,15 +32,15 @@ final class FilamentBindingsRegistrar implements PackageRegistrar
     #[Override]
     public function register(Application $app): void
     {
-        $app->singletonIf(FilamentOptions::class, static function (Application $app): FilamentOptions {
-            $config = $app->make(Repository::class);
-            $primary = (array) $config->get('packman-filament', []);
-            $scoped = (array) $config->get('packman.filament', []);
-            /** @var array<string, mixed> $merged */
-            $merged = array_replace_recursive($primary, $scoped);
+        $app->singletonIf(FilamentOptions::class, static fn (Application $app): FilamentOptions => self::resolveOptions($app));
 
-            return FilamentOptions::fromArray($merged);
-        });
+        ConfigSectionRegistration::registerValidator(
+            $app,
+            FilamentOptions::class,
+            static function () use ($app): void {
+                self::resolveOptions($app);
+            },
+        );
 
         $app->scopedIf(FilamentSurfaceGate::class, static fn (Application $app): FilamentSurfaceGate => new DefaultFilamentSurfaceGate(
             gate: $app->make(Gate::class),
@@ -63,6 +64,21 @@ final class FilamentBindingsRegistrar implements PackageRegistrar
     public function boot(Application $app): void
     {
         $app->make(FilamentOptions::class);
+    }
+
+    private static function resolveOptions(Application $app): FilamentOptions
+    {
+        if (! $app->bound(Repository::class)) {
+            return FilamentOptions::fromArray([]);
+        }
+
+        $config = $app->make(Repository::class);
+        $primary = (array) $config->get('packman-filament', []);
+        $scoped = (array) $config->get('packman.filament', []);
+        /** @var array<string, mixed> $merged */
+        $merged = array_replace_recursive($primary, $scoped);
+
+        return FilamentOptions::fromArray($merged);
     }
 
     private static function resolvePanelAdmitter(Application $app): ?PanelAdmitter

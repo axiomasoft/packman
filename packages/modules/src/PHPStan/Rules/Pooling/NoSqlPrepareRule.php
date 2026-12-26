@@ -8,11 +8,12 @@ use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
 
 /**
- * SQL-level `PREPARE`/`DEALLOCATE` привязывает стейтмент к серверному
- * коннекту, которого у клиента после коммита уже нет.
+ * SQL-level `PREPARE`/`DEALLOCATE` binds a statement to a backend server
+ * connection that the client no longer owns after commit.
  *
- * Запрет тотален СОЗНАТЕЛЬНО: protocol-level prepared statements PgBouncer ≥1.21
- * проносит (`max_prepared_statements`), но это свойство инфры, а не кода модуля.
+ * The ban is intentionally unconditional: PgBouncer >= 1.21 forwards protocol-level
+ * prepared statements (`max_prepared_statements`), which is an infrastructure
+ * concern rather than a module code contract.
  */
 #[Spi(kind: SpiKind::Call, since: '1.0')]
 final class NoSqlPrepareRule extends AbstractDatabaseCallRule

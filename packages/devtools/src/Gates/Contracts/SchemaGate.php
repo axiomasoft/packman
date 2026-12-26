@@ -15,10 +15,8 @@ use Packman\Attributes\Api;
 use Packman\DevTools\Contracts\Gates\QualityGate;
 use Packman\DevTools\Data\Gates\GateContext;
 use Packman\DevTools\Data\Gates\GateResult;
+use Packman\DevTools\Internal\Gates\GateFileWalker;
 use Packman\DevTools\Internal\Schemas\JsonSchemaValidator;
-use RecursiveDirectoryIterator;
-use RecursiveIteratorIterator;
-use SplFileInfo;
 
 /**
  * Validates JSON schemas, packman.json against packman.schema.json, and monotonic migration timestamps.
@@ -26,6 +24,8 @@ use SplFileInfo;
 #[Api(since: '1.0')]
 final class SchemaGate implements QualityGate
 {
+    private ?GateFileWalker $walker = null;
+
     public function id(): string
     {
         return 'schema-gate';
@@ -65,7 +65,7 @@ final class SchemaGate implements QualityGate
             }
         }
 
-        foreach ($this->collectJsonFiles($root.'/schemas') as $jsonFile) {
+        foreach ($this->walker()->filesByExtension($root.'/schemas', 'json') as $jsonFile) {
             $this->assertValidJsonSyntax($jsonFile, $root, $violations);
         }
 
@@ -77,7 +77,7 @@ final class SchemaGate implements QualityGate
                 $this->assertValidJsonSyntax($composerPath, $root, $violations);
             }
 
-            foreach ($this->collectJsonFiles($pkgDir.'/resources') as $resourceJson) {
+            foreach ($this->walker()->filesByExtension($pkgDir.'/resources', 'json') as $resourceJson) {
                 $this->assertValidJsonSyntax($resourceJson, $root, $violations);
             }
 
@@ -85,10 +85,7 @@ final class SchemaGate implements QualityGate
 
             if (is_dir($migrationsDir)) {
                 $seenPrefixes = [];
-                $rawFiles = glob($migrationsDir.'/*.php');
-                $files = is_array($rawFiles) ? $rawFiles : [];
-                sort($files, SORT_STRING);
-                foreach ($files as $migrationFile) {
+                foreach ($this->walker()->phpFiles($migrationsDir) as $migrationFile) {
                     $base = basename($migrationFile);
 
                     if (preg_match('/^(\d{4}_\d{2}_\d{2}_\d{6})_([a-z0-9_]+)\.php$/', $base, $matches) !== 1) {
@@ -113,24 +110,9 @@ final class SchemaGate implements QualityGate
             : GateResult::fail($this->id(), $this->category(), $violations);
     }
 
-    /** @return list<string> */
-    private function collectJsonFiles(string $dir): array
+    private function walker(): GateFileWalker
     {
-        if (! is_dir($dir)) {
-            return [];
-        }
-
-        $files = [];
-        $iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir));
-        foreach ($iterator as $file) {
-            if ($file instanceof SplFileInfo && $file->isFile() && $file->getExtension() === 'json') {
-                $files[] = $file->getPathname();
-            }
-        }
-
-        sort($files, SORT_STRING);
-
-        return $files;
+        return $this->walker ??= new GateFileWalker;
     }
 
     /** @param list<string> $violations */
@@ -139,7 +121,7 @@ final class SchemaGate implements QualityGate
         $raw = file_get_contents($path);
 
         if (! is_string($raw) || trim($raw) === '') {
-            $violations[] = 'Empty or unreadable JSON file: '.ltrim(str_replace($root, '', $path), '/');
+            $violations[] = 'Empty or unreadable JSON file: '.$this->walker()->relativePath($root, $path);
 
             return;
         }
@@ -151,7 +133,7 @@ final class SchemaGate implements QualityGate
                 $this->assertValidJsonSchema($raw, $path, $root, $violations);
             }
         } catch (JsonException $exception) {
-            $rel = ltrim(str_replace($root, '', $path), '/');
+            $rel = $this->walker()->relativePath($root, $path);
             $violations[] = sprintf('%s: invalid JSON (%s)', $rel, $exception->getMessage());
         }
     }
@@ -159,7 +141,7 @@ final class SchemaGate implements QualityGate
     /** @param list<string> $violations */
     private function assertValidJsonSchema(string $raw, string $path, string $root, array &$violations): void
     {
-        $rel = ltrim(str_replace($root, '', $path), '/');
+        $rel = $this->walker()->relativePath($root, $path);
         $decoded = json_decode($raw, false, 512, JSON_THROW_ON_ERROR);
 
         if (! is_object($decoded) && ! is_bool($decoded)) {

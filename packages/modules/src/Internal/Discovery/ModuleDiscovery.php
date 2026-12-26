@@ -10,6 +10,7 @@ use Packman\Modules\Contracts\Definition\ModuleDefinition;
 use Packman\Modules\Data\Lifecycle\ModuleManifest;
 use Packman\Modules\Data\Settings\DefaultSettingDefinition;
 use Packman\Modules\Exceptions\Compiler\InvalidManifestException;
+use Packman\Modules\Internal\Compiler\InstalledPackages;
 
 /**
  * Finds installed modules and builds their manifests. Default source is
@@ -112,34 +113,9 @@ final readonly class ModuleDiscovery implements \Packman\Modules\Contracts\Defin
     /** @return list<string> */
     private function scanInstalledJson(): array
     {
-        $path = $this->installedJsonPath;
-
-        if ($path === null || ! is_file($path)) {
-            return [];
-        }
-
-        $data = json_decode((string) file_get_contents($path), associative: true, flags: JSON_THROW_ON_ERROR);
-
-        if (! is_array($data)) {
-            return [];
-        }
-
-        /** @var list<mixed> $packages */
-        $packages = is_array($data['packages'] ?? null) ? $data['packages'] : $data;
-
         $classes = [];
 
-        foreach ($packages as $package) {
-            if (! is_array($package)) {
-                continue;
-            }
-
-            $type = $package['type'] ?? null;
-
-            if (! is_string($type) || ! in_array($type, $this->packageTypes, true)) {
-                continue;
-            }
-
+        foreach (InstalledPackages::packagesOfTypes($this->installedJsonPath, $this->packageTypes) as $package) {
             $extra = $package['extra'] ?? null;
 
             if (! is_array($extra)) {

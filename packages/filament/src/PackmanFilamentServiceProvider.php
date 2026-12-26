@@ -8,6 +8,8 @@ use Illuminate\Support\ServiceProvider;
 use Override;
 use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
+use Packman\Errors\Laravel\ProblemDefinitions;
+use Packman\Filament\Internal\Errors\FilamentProblemDefinitions;
 use Packman\Filament\Laravel\FilamentBindingsRegistrar;
 use Packman\Filament\Laravel\FilamentSecurityRegistrar;
 use Packman\Foundation\Concerns\RegistersPackageRegistrars;
@@ -27,6 +29,12 @@ final class PackmanFilamentServiceProvider extends ServiceProvider
     #[Override]
     public function register(): void
     {
+        ProblemDefinitions::register(
+            app: $this->app,
+            composerManifest: __DIR__.'/../composer.json',
+            provider: FilamentProblemDefinitions::class,
+        );
+
         $this->mergeConfigFrom(__DIR__.'/../config/packman-filament.php', 'packman-filament');
         $this->registerPackageRegistrars();
     }

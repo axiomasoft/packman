@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Packman\Modules\Internal\Compiler;
 
-use LogicException;
 use Packman\Attributes\Internal;
 use Packman\Modules\Contracts\Compiler\Extender;
 use Packman\Modules\Data\Compiler\NormalizedExtension;
@@ -18,7 +17,7 @@ use Packman\Modules\Exceptions\Compiler\CompilationException;
  * warning. Called by RegistryCompiler before/while building the
  * CompiledRegistry.
  *
- * @internal spec: B-10 §5.2/§7.4 п.4
+ * @internal spec: B-10 §5.2/§7.4 item 4
  */
 #[Internal]
 final class CompilationValidator
@@ -36,28 +35,10 @@ final class CompilationValidator
             ));
         }
 
-        /** @var array<string, true> $visited */
-        $visited = [];
-        /** @param list<string> $path */
-        $visit = /** @param list<string> $path */ function (string $module, array $path) use (&$visit, &$visited, $graph): void {
-            if (in_array($module, $path, true)) {
-                throw new CompilationException('Cyclic module dependency: '.implode(' -> ', [...array_map(static fn (mixed $name): string => is_string($name) ? $name : throw new LogicException('Invalid module cycle path'), $path), $module]));
-            }
-
-            if (isset($visited[$module])) {
-                return;
-            }
-
-            foreach ($graph[$module] ?? [] as $dependency) {
-                $visit($dependency, [...$path, $module]);
-            }
-
-            $visited[$module] = true;
-        };
-
-        foreach (array_keys($graph) as $module) {
-            $visit($module, []);
-        }
+        $this->assertGraphAcyclic(
+            graph: $graph,
+            onCycle: static fn (string $node, string $cycle): CompilationException => new CompilationException('Cyclic module dependency: '.$cycle),
+        );
     }
 
     /**
@@ -141,20 +122,6 @@ final class CompilationValidator
         if (! $known) {
             throw CompilationException::unknownEntityHandle(composerName: $declaringComposerName, entityHandle: $entityHandle);
         }
-    }
-
-    /**
-     * `components()` → `#[AsComponent]` is a deliberate no-op:
-     * component compilation is deferred, with no consumer yet. Kept as a named
-     * hook so the check has an obvious home once components land.
-     *
-     * @param  list<ModuleManifest>  $manifests
-     *
-     * @internal spec: B-10 §5.2, D6
-     */
-    public function validateComponents(array $manifests): void
-    {
-        // Deferred — component registry has no consumer yet.
     }
 
     /**
@@ -256,7 +223,13 @@ final class CompilationValidator
             }
         }
 
-        $this->assertAcyclic(graph: $graph, nodes: $byKey);
+        $this->assertGraphAcyclic(
+            graph: $graph,
+            onCycle: static fn (string $node, string $cycle): CompilationException => CompilationException::replacementCycle(
+                point: $byKey[$node]->point ?? 'unknown',
+                path: $cycle,
+            ),
+        );
 
         $effective = array_values(array_filter(
             $records,
@@ -308,45 +281,47 @@ final class CompilationValidator
             $graph[$record->id][] = $panel.':'.$record->after;
         }
 
-        $this->assertAcyclic(graph: $graph, nodes: $menus, menu: true);
+        $this->assertGraphAcyclic(
+            graph: $graph,
+            onCycle: static fn (string $node, string $cycle): CompilationException => CompilationException::menuCycle($cycle),
+        );
     }
 
     /**
      * @param  array<string, list<string>>  $graph
-     * @param  array<string, NormalizedExtension>  $nodes
+     * @param  callable(string, string): CompilationException  $onCycle
      */
-    private function assertAcyclic(array $graph, array $nodes, bool $menu = false): void
+    private function assertGraphAcyclic(array $graph, callable $onCycle): void
     {
         /** @var array<string, true> $visited */
         $visited = [];
-        /** @param list<string> $path */
-        $visit = /** @param list<string> $path */ function (string $node, array $path) use (&$visit, &$visited, $graph, $nodes, $menu): void {
-            if (in_array($node, $path, true)) {
-                $cycle = implode(' -> ', [...array_map(static fn (mixed $name): string => is_string($name) ? $name : throw new LogicException('Invalid extension cycle path'), $path), $node]);
-
-                if ($menu) {
-                    throw CompilationException::menuCycle($cycle);
-                }
-
-                $point = $nodes[$node]->point ?? 'unknown';
-
-                throw CompilationException::replacementCycle(point: $point, path: $cycle);
-            }
-
-            if (isset($visited[$node])) {
-                return;
-            }
-
-            foreach ($graph[$node] ?? [] as $next) {
-                $visit($next, [...$path, $node]);
-            }
-
-            $visited[$node] = true;
-        };
 
         foreach (array_keys($graph) as $node) {
-            $visit($node, []);
+            $this->visitGraphNode($node, [], $graph, $visited, $onCycle);
         }
+    }
+
+    /**
+     * @param  list<string>  $path
+     * @param  array<string, list<string>>  $graph
+     * @param  array<string, true>  $visited
+     * @param  callable(string, string): CompilationException  $onCycle
+     */
+    private function visitGraphNode(string $node, array $path, array $graph, array &$visited, callable $onCycle): void
+    {
+        if (in_array($node, $path, true)) {
+            throw $onCycle($node, implode(' -> ', [...$path, $node]));
+        }
+
+        if (isset($visited[$node])) {
+            return;
+        }
+
+        foreach ($graph[$node] ?? [] as $next) {
+            $this->visitGraphNode($next, [...$path, $node], $graph, $visited, $onCycle);
+        }
+
+        $visited[$node] = true;
     }
 
     private function isKnownExtender(Extender $extender): bool

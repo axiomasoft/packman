@@ -1,6 +1,6 @@
 # Canonical Packman AI Pack
 
-This directory is the canonical source of truth for Packman AI coding rules, reusable skills, and agent definitions, synchronized into tool-specific targets by `EcosystemAiSynchronizer` (`./bin/php84 bin/packman ai:sync`).
+This directory is the canonical source of truth for Packman AI coding rules, reusable skills, and agent definitions, synchronized into tool-specific targets by `EcosystemAiSynchronizer` (`./bin/php85 bin/packman ai:sync`).
 
 ## Layout
 
@@ -12,9 +12,9 @@ This directory is the canonical source of truth for Packman AI coding rules, reu
 ## Synchronization
 
 ```bash
-./bin/php84 bin/packman ai:sync
-./bin/php84 bin/packman ai:sync --check   # or --dry-run; fails on missing/drifted files
-./bin/php84 composer ai:sync              # dry-run verification
+./bin/php85 bin/packman ai:sync
+./bin/php85 bin/packman ai:sync --check   # or --dry-run; fails on missing/drifted files
+./bin/php85 composer ai:sync              # dry-run verification
 ```
 
 Do not edit generated files under `.claude/`, `.codex/agents/`, `.gemini/`, or `AGENTS.md` directly (except local `*-reviewer-overrides.md` files, which `ai:sync` preserves).
