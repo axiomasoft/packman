@@ -136,8 +136,10 @@ jobs:
         with:
           php-version: ${{ matrix.php }}
       - name: Resolve dependencies (${{ matrix.deps }})
+        env:
+          MATRIX_DEPS: ${{ matrix.deps }}
         run: |
-          if [ "${{ matrix.deps }}" = "lowest" ]; then
+          if [ "$MATRIX_DEPS" = "lowest" ]; then
             composer update --prefer-lowest --prefer-stable --prefer-dist --ansi
           else
             composer update --prefer-dist --ansi
@@ -208,9 +210,11 @@ jobs:
           php-version: "8.5"
           cache-scope: fixtures
       - name: Validate, install, and test fixture
+        env:
+          MATRIX_FIXTURE: ${{ matrix.fixture }}
         run: |
           set -euo pipefail
-          dir="fixtures/${{ matrix.fixture }}"
+          dir="fixtures/$MATRIX_FIXTURE"
           composer validate --strict --no-check-lock --no-check-publish --ansi "$dir/composer.json"
           if [ -f "$dir/composer.lock" ]; then
             composer install --working-dir="$dir" --prefer-dist --ansi
@@ -263,6 +267,7 @@ jobs:
     name: CI status gate
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions: {}
     if: always()
     needs:
       - lint-and-style

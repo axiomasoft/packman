@@ -96,4 +96,88 @@ final class ModuleBoundaryRulesTest extends RuleTestCase
             ],
         ]);
     }
+
+    public function test_fs_outside_module_bypasses(): void
+    {
+        $this->rule = new NoFsOutsideModuleRule([self::MODULE_NAMESPACE]);
+
+        $this->analyse([__DIR__.'/data/fs-outside-module-bypass.php'], [
+            [
+                'Filesystem access outside the module directory is forbidden (B-10 §7.3 enforcement): "/../../.env".',
+                11,
+            ],
+            [
+                'Filesystem access outside the module directory is forbidden (B-10 §7.3 enforcement): "/etc/passwd".',
+                16,
+            ],
+            [
+                'Filesystem access outside the module directory is forbidden (B-10 §7.3 enforcement): "/etc/cron.d/pwn".',
+                21,
+            ],
+            [
+                'Filesystem access outside the module directory is forbidden (B-10 §7.3 enforcement): "../../pwn.php".',
+                26,
+            ],
+            [
+                'Filesystem access outside the module directory is forbidden (B-10 §7.3 enforcement): "/etc/passwd".',
+                31,
+            ],
+            [
+                'Filesystem access outside the module directory is forbidden (B-10 §7.3 enforcement): "/etc/passwd".',
+                36,
+            ],
+            [
+                'Filesystem access outside the module directory is forbidden (B-10 §7.3 enforcement): "/etc/passwd".',
+                37,
+            ],
+            [
+                'Filesystem access outside the module directory is forbidden (B-10 §7.3 enforcement): "/etc/*".',
+                38,
+            ],
+        ]);
+    }
+
+    public function test_direct_system_table_write_bypasses(): void
+    {
+        $this->rule = new NoDirectSystemTableWriteRule(['Acme\Core\\']);
+
+        $this->analyse([__DIR__.'/data/direct-system-table-write-bypass.php'], [
+            [
+                'Direct write to core table "sys_settings" is forbidden (B-10 §7.4 п.9) — use the owning core contract.',
+                13,
+            ],
+            [
+                'Direct write to core table "mod_records" is forbidden (B-10 §7.4 п.9) — use the owning core contract.',
+                18,
+            ],
+            [
+                'Direct write to core table "sys_audit_log" is forbidden (B-10 §7.4 п.9) — use the owning core contract.',
+                23,
+            ],
+        ]);
+    }
+
+    public function test_foreign_prefix_bypasses(): void
+    {
+        $this->rule = new NoForeignPrefixSqlRule([
+            self::MODULE_NAMESPACE => 'bil',
+            'Packman\Modules\Tests\PHPStan\Data\Crm\\' => 'crm',
+            'Packman\Modules\Tests\PHPStan\Data\Catalog\\' => 'catalog',
+        ]);
+
+        $this->analyse([__DIR__.'/data/foreign-prefix-bypass.php'], [
+            [
+                'Direct DB access to table "crm_contacts" of a foreign prefix (module owns "bil_") is forbidden (B-10 §7.4 п.9) — go through the owner\'s contract.',
+                13,
+            ],
+            [
+                'Direct DB access to table "catalog_items" of a foreign prefix (module owns "bil_") is forbidden (B-10 §7.4 п.9) — go through the owner\'s contract.',
+                18,
+            ],
+            [
+                'Direct DB access to table "catalog_items" of a foreign prefix (module owns "bil_") is forbidden (B-10 §7.4 п.9) — go through the owner\'s contract.',
+                23,
+            ],
+        ]);
+    }
 }

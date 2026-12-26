@@ -102,9 +102,69 @@ it('turns an exception into doctor.check_failed without leaking its message', fu
         ->and($failed->code)->toBe('doctor.check_failed')
         ->and($failed->message)->toBe(RuntimeException::class)
         ->and(json_encode($quiet->toArray()))->not->toContain('hunter2')
-        ->and($verbose->checks[1]->detail)->toBe('password=hunter2')
+        ->and($verbose->checks[1]->detail)->toBe('password=<redacted>')
         ->and(json_encode($verbose->toArray()))->not->toContain('hunter2')
         ->and($quiet->exitCode())->toBe(1);
+});
+
+it('redacts DSN credentials and secrets from verbose details, findings, and bounds/sanitizes health slices', function (): void {
+    $deep = ['level1' => ['level2' => ['level3' => ['level4' => ['level5' => ['too_deep' => true]]]]]];
+    $health = new class($deep) implements HealthCheck
+    {
+        /** @param array<string, mixed> $deep */
+        public function __construct(private array $deep) {}
+
+        public function code(): string
+        {
+            return 'DOC-SENSITIVE';
+        }
+
+        public function requiresDatabase(): bool
+        {
+            return false;
+        }
+
+        public function slice(DoctorContext $context): array
+        {
+            return [
+                [
+                    DoctorFinding::warning(
+                        code: 'doc.sensitive',
+                        message: 'Failed connecting to postgres://admin:db_s3cr3t@db.local:5432/app with Bearer tok_abc123',
+                        remediation: 'Rotate api_key=my_secret_key and reconnect.',
+                        evidence: ['dsn' => 'redis://:rpass@cache:6379/0', 'api_key' => 'raw-key-value'],
+                    ),
+                ],
+                [
+                    'dsn' => 'postgres://admin:slice_pass@db.local:5432/app',
+                    'api_key_primary' => 'should-hide',
+                    'deep' => $this->deep,
+                    'bad_float' => INF,
+                ],
+            ];
+        }
+    };
+
+    $builder = new DoctorReportBuilder(buildTestDoctorRegistry(
+        [new StubClosureDoctorCheck('fake.dsn', static fn (): array => throw new RuntimeException('connect failed postgres://u:dsn_pw@host:5432/db'))],
+        [$health],
+    ));
+
+    $report = $builder->build(new DoctorContext, exposeMessages: true);
+    $json = json_encode($report->toArray(), JSON_THROW_ON_ERROR);
+
+    expect($report->checks[0]->detail)->toContain('postgres://<redacted>@host:5432/db')
+        ->and($report->checks[0]->detail)->not->toContain('dsn_pw')
+        ->and($json)->not->toContain('db_s3cr3t')
+        ->and($json)->not->toContain('tok_abc123')
+        ->and($json)->not->toContain('my_secret_key')
+        ->and($json)->not->toContain('rpass')
+        ->and($json)->not->toContain('raw-key-value')
+        ->and($json)->not->toContain('slice_pass')
+        ->and($json)->not->toContain('should-hide')
+        ->and($report->slices['DOC-SENSITIVE']['api_key_primary'])->toBe('<redacted>')
+        ->and($report->slices['DOC-SENSITIVE']['bad_float'])->toBe('non-finite-float')
+        ->and($report->slices['DOC-SENSITIVE']['deep']['level1']['level2']['level3']['level4'])->toBe('[truncated]');
 });
 
 it('cascade-skips database-dependent checks and health slices when connection fails', function (): void {

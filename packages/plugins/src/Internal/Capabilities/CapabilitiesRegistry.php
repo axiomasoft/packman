@@ -111,6 +111,10 @@ final readonly class CapabilitiesRegistry implements Capabilities
      */
     private function make(string $contract, string $class): object
     {
+        if (! $this->container->bound($class) && (! class_exists($class) || ! is_a($class, $contract, true))) {
+            throw MissingExtensionException::capability($contract);
+        }
+
         $instance = $this->container->make($class);
 
         if (! $instance instanceof $contract) {

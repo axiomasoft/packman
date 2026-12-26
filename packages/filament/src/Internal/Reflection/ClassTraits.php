@@ -51,4 +51,28 @@ final class ClassTraits
 
         return true;
     }
+
+    /**
+     * Verifies that none of the listed methods were overridden below the expected declaring class.
+     *
+     * @param  object|class-string  $class
+     * @param  class-string  $declaringClass
+     * @param  list<string>  $methods
+     */
+    public static function keepsDeclaredMethods(object|string $class, string $declaringClass, array $methods): bool
+    {
+        $name = is_object($class) ? $class::class : $class;
+
+        foreach ($methods as $method) {
+            if (! method_exists($declaringClass, $method)) {
+                continue;
+            }
+
+            if (! (self::$methods[$name][$declaringClass][$method] ??= new ReflectionMethod($name, $method)->getDeclaringClass()->getName() === $declaringClass)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
 }

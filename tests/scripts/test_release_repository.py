@@ -62,8 +62,30 @@ class ReleaseRepositoryTests(unittest.TestCase):
         for version, tag in (("0.1.3", "v0.1.4"), ("dev-main", "dev-main")):
             with self.assertRaises(ValueError):
                 RELEASE.repository(ROOT, version, tag)
-        with self.assertRaises(ValueError):
-            RELEASE.prefixed_path("packages/core", "../other/src/")
+        for bad_path in ("../other/src/", "././../escape/", "src\\..\\escape", "C:/windows/system32", "src/\x00evil"):
+            with self.assertRaises(ValueError):
+                RELEASE.prefixed_path("packages/core", bad_path)
+
+    def test_rejects_invalid_split_prefixes_and_symlinked_manifests(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            outside = tmp_root / "outside.json"
+            outside.write_text('{"name":"acme/evil"}', encoding="utf-8")
+
+            # Traversal split prefix
+            (tmp_root / "split.json").write_text('{"../escape": {"name": "acme/evil"}}', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                RELEASE.repository(tmp_root, "0.1.3", "v0.1.3")
+
+            # Symlinked composer.json inside package dir
+            pkg = tmp_root / "packages" / "evil"
+            pkg.mkdir(parents=True)
+            (pkg / "composer.json").symlink_to(outside)
+            (tmp_root / "split.json").write_text('{"packages/evil": {"name": "acme/evil"}}', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                RELEASE.repository(tmp_root, "0.1.3", "v0.1.3")
 
 
 if __name__ == "__main__":

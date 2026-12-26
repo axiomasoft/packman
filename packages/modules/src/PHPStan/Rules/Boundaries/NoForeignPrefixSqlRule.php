@@ -117,14 +117,15 @@ final readonly class NoForeignPrefixSqlRule implements Rule
         foreach ($scope->getType($args[0]->value)->getConstantStrings() as $constantString) {
             $table = $constantString->getValue();
 
-            if (preg_match('/^([a-z][a-z0-9]{0,2})_[a-z0-9_]+$/i', $table, $m) !== 1) {
+            if (preg_match('/^(?:"?[a-z_][a-z0-9_]*"?\.)?"?(([a-z][a-z0-9]{0,6})_[a-z0-9_]+)"?$/i', $table, $m) !== 1) {
                 continue;
             }
 
-            $prefix = strtolower($m[1]);
+            $tableName = $m[1];
+            $prefix = strtolower($m[2]);
 
             if ($prefix !== $ownPrefix && in_array($prefix, $knownPrefixes, true)) {
-                $tables[] = $table;
+                $tables[] = $tableName;
             }
         }
 
@@ -133,7 +134,7 @@ final readonly class NoForeignPrefixSqlRule implements Rule
 
     /**
      * Raw-SQL methods (`DB::select`/`DB::statement`/...): a foreign prefix is detected ONLY
-     * in a table-name position — the token immediately following `FROM`/`JOIN`/`INTO`/`UPDATE`/`TABLE`.
+     * in a table-name position — the token immediately following `FROM`/`JOIN`/`INTO`/`MERGE INTO`/`UPDATE`/`TABLE`.
      * Any other occurrence of `xx_yyy` (column, alias, string value) is allowed.
      *
      * @param  list<string>  $knownPrefixes
@@ -145,7 +146,7 @@ final readonly class NoForeignPrefixSqlRule implements Rule
 
         foreach (DatabaseCall::constantStringArguments(node: $node, scope: $scope) as $sql) {
             if (preg_match_all(
-                '/\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+([a-z][a-z0-9]{0,2})_[a-z0-9_]+\b/i',
+                '/\b(?:FROM|JOIN|MERGE\s+INTO|INTO|UPDATE|TABLE(?:\s+IF\s+EXISTS)?)\s+(?:ONLY\s+)?(?:"?[a-z_][a-z0-9_]*"?\.)?"?(([a-z][a-z0-9]{0,6})_[a-z0-9_]+)\b"?/i',
                 $sql,
                 $matches,
                 PREG_SET_ORDER,
@@ -154,8 +155,8 @@ final readonly class NoForeignPrefixSqlRule implements Rule
             }
 
             foreach ($matches as $match) {
-                $table = preg_replace('/^\S+\s+/', '', $match[0]) ?? $match[0];
-                $prefix = strtolower($match[1]);
+                $table = $match[1];
+                $prefix = strtolower($match[2]);
 
                 if ($prefix !== $ownPrefix && in_array($prefix, $knownPrefixes, true)) {
                     $tables[] = $table;

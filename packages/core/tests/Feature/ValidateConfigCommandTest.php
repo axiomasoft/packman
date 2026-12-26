@@ -154,3 +154,44 @@ it('fails on RuntimeConfigCheck violation and reports acknowledged dangerous mod
         ->and($result['stdout'])->toContain('WARNING [dangerous-mode-acknowledged] sample.unsafe_mode')
         ->and($result['stderr'])->toContain('probe.feature.secret: must be configured');
 });
+
+it('redacts longer secrets before substrings, URL-encoded and JSON-escaped secrets, and DSN credentials', function (): void {
+    $short = 'tok';
+    $long = 'tok/secret+value"quoted';
+    config([
+        'probe' => [
+            'driver' => 'null',
+            'test_secret' => new SecretRef($short),
+            'test_default_secret' => new SecretRef($long),
+        ],
+    ]);
+
+    app()->bind('probe.runtime-check-encoded', static fn (): RuntimeConfigCheck => new class($long) implements RuntimeConfigCheck
+    {
+        public function __construct(private string $secret) {}
+
+        public function violations(bool $production): array
+        {
+            $jsonEscaped = substr((string) json_encode($this->secret), 1, -1);
+
+            return [
+                'raw='.$this->secret,
+                'url='.rawurlencode($this->secret),
+                'json='.$jsonEscaped,
+                'dsn=postgres://admin:dsn_secret_99@db.local:5432/app',
+            ];
+        }
+    });
+    app()->tag(['probe.runtime-check-encoded'], RuntimeConfigCheck::class);
+
+    $result = runValidateConfigCommand();
+    $combined = $result['stdout'].$result['stderr'];
+
+    expect($result['exit'])->toBe(1)
+        ->and($combined)->not->toContain($long)
+        ->and($combined)->not->toContain(rawurlencode($long))
+        ->and($combined)->not->toContain(substr((string) json_encode($long), 1, -1))
+        ->and($combined)->not->toContain('secret+value')
+        ->and($combined)->not->toContain('dsn_secret_99')
+        ->and($combined)->toContain('postgres://<redacted>@db.local:5432/app');
+});

@@ -40,9 +40,9 @@ final readonly class NoDirectSystemTableWriteRule implements Rule
         'create', 'table', 'drop', 'dropifexists', 'rename',
     ];
 
-    private const string SYSTEM_TABLE = '/^(sys|mod)_[a-z0-9_]+$/i';
+    private const string SYSTEM_TABLE = '/^(?:"?[a-z_][a-z0-9_]*"?\.)?"?((?:sys|mod)_[a-z0-9_]+)"?$/i';
 
-    private const string WRITE_SQL = '/\b(?:insert\s+into|update|delete\s+from|alter\s+table|drop\s+table|truncate(?:\s+table)?)\s+"?((?:sys|mod)_[a-z0-9_]+)/i';
+    private const string WRITE_SQL = '/\b(?:insert\s+into|merge\s+into|update|delete\s+from|alter\s+table(?:\s+if\s+exists)?|drop\s+table(?:\s+if\s+exists)?|truncate(?:\s+table)?)\s+(?:only\s+)?(?:"?[a-z_][a-z0-9_]*"?\.)?"?((?:sys|mod)_[a-z0-9_]+)"?/i';
 
     /**
      * @param  list<string>  $systemTableNamespaces  Namespaces owning core contracts.
@@ -118,8 +118,8 @@ final readonly class NoDirectSystemTableWriteRule implements Rule
     private function firstSystemTableArgument(CallLike $node, Scope $scope): ?string
     {
         foreach (DatabaseCall::constantStringArguments(node: $node, scope: $scope) as $value) {
-            if (preg_match(self::SYSTEM_TABLE, $value) === 1) {
-                return $value;
+            if (preg_match(self::SYSTEM_TABLE, $value, $matches) === 1) {
+                return $matches[1];
             }
         }
 

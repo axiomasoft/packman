@@ -114,7 +114,21 @@ it('admits through graceful child scope role witness and enforces tenant & entry
         ->scopeMode(AssignmentScopeMode::Required)
         ->scopeTypes(['team']));
 
-    expect($admission->admit($required, $user, new ScopeRef('tenant-1')))->toBeNull();
+    expect($admission->admit($required, $user, new ScopeRef('tenant-1')))->toBeNull()
+        ->and($admission->admit($required, $user, new ScopeRef('tenant-1'), ' team', 'team-1'))->toBeNull()
+        ->and($admission->admit($required, $user, new ScopeRef('tenant-1'), 'team', 'team-1 '))->toBeNull()
+        ->and($admission->admit($required, $user, new ScopeRef('tenant-1'), "team\n", 'team-1'))->toBeNull()
+        ->and($admission->admit($required, $user, new ScopeRef('tenant-1'), 'team', "team-1\x00"))->toBeNull();
+
+    // Panel with scopeMode !== None and empty scopeTypes() fails closed.
+    $noScopeTypes = compileAdmissionPanel(static fn (PanelBuilder $b): PanelBuilder => $b
+        ->for(AdmissionTestUser::class)
+        ->tenantMode(TenantMode::None)
+        ->scopeMode(AssignmentScopeMode::Required));
+
+    $gate->entryAllowed = true;
+    $gate->hasRole = true;
+    expect($admission->admit($noScopeTypes, $user, new ScopeRef('tenant-1'), 'team', 'team-1'))->toBeNull();
 });
 
 it('rejects spoofed ancestry chains and orphan subjects in PanelSubjects', function (): void {

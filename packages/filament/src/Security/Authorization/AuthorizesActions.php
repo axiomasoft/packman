@@ -26,6 +26,7 @@ use Filament\Resources\Pages\Page as ResourcePage;
 use Filament\Resources\RelationManagers\RelationManager;
 use Filament\Resources\Resource as FilamentResource;
 use Filament\Tables\Contracts\HasTable;
+use Filament\Widgets\TableWidget;
 use Filament\Widgets\Widget;
 use Illuminate\Auth\Access\Response;
 use Illuminate\Database\Eloquent\Model;
@@ -35,6 +36,7 @@ use Packman\Filament\Contracts\FilamentSurfaceGate;
 use Packman\Filament\Internal\Surface\DefaultFilamentSurfaceGate;
 use Packman\Filament\Internal\Surface\FilamentContext;
 use ReflectionFunction;
+use ReflectionMethod;
 use ReflectionProperty;
 use Throwable;
 
@@ -211,16 +213,29 @@ final class AuthorizesActions
      */
     public static function beforeCall(object $component, string $method, array $params): void
     {
+        $isWidgetTable = $component instanceof Widget && $component instanceof HasTable && $component instanceof HasActions;
+
         if (! in_array($method, ['mountAction', 'callMountedAction'], true)
-            || (! $component instanceof ResourcePage && ! $component instanceof RelationManager)) {
+            || (! $component instanceof ResourcePage && ! $component instanceof RelationManager && ! $isWidgetTable)) {
             return;
         }
 
         $context = FilamentContext::serving();
-        $resource = FilamentContext::resourceOf($component);
 
-        if ($context?->enforced() !== true || $resource === null || $context->excludes('resources', $resource)) {
+        if ($context?->enforced() !== true) {
             return;
+        }
+
+        if ($isWidgetTable) {
+            if ($context->excludes('widgets', $component::class)) {
+                return;
+            }
+        } else {
+            $resource = FilamentContext::resourceOf($component);
+
+            if ($resource === null || $context->excludes('resources', $resource)) {
+                return;
+            }
         }
 
         if ($method === 'mountAction') {
@@ -237,17 +252,38 @@ final class AuthorizesActions
             abort_unless(is_string($name) && is_array($arguments) && is_array($actionContext), 403);
 
             $mounted = property_exists($component, 'mountedActions') ? $component->mountedActions : [];
+            /** @var list<array<string, mixed>|string> $actionStack */
+            $actionStack = [];
+
+            if (is_array($mounted)) {
+                foreach ($mounted as $entry) {
+                    if (is_string($entry)) {
+                        $actionStack[] = $entry;
+                    } elseif (is_array($entry)) {
+                        $normalized = [];
+
+                        foreach ($entry as $k => $v) {
+                            $normalized[(string) $k] = $v;
+                        }
+
+                        $actionStack[] = $normalized;
+                    }
+                }
+            }
+
+            $actionStack[] = ['name' => $name, 'arguments' => $arguments, 'context' => $actionContext];
 
             try {
-                $action = $component->getAction([
-                    ...(is_array($mounted) ? $mounted : []),
-                    ['name' => $name, 'arguments' => $arguments, 'context' => $actionContext],
-                ], isMounting: false);
+                if ($component instanceof ResourcePage || $component instanceof RelationManager || $component instanceof TableWidget) {
+                    $action = $component->getAction($actionStack, isMounting: false);
+                } else {
+                    $action = new ReflectionMethod($component, 'getAction')->invoke($component, $actionStack, false);
+                }
             } catch (ActionNotResolvableException) {
                 return;
             }
         } else {
-            $action = $component->getMountedAction();
+            $action = method_exists($component, 'getMountedAction') ? $component->getMountedAction() : null;
         }
 
         if ($action instanceof BulkAction && self::hasHooks($action, self::EARLY_BULK_HOOKS)) {

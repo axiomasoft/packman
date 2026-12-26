@@ -58,7 +58,12 @@ final readonly class SqlSavedViewRepository implements SavedViewRepository
         $schema = $this->schemas->schema(context: $context, entityHandle: $input->scope->entityHandle);
         $this->validator->validate(config: JsonDocuments::map($input->config), schema: $schema);
 
-        if ($input->kind === '' || count($input->localizedName) === 0 || strlen(json_encode(JsonDocuments::map($input->config), JSON_THROW_ON_ERROR)) > 65_536) {
+        if (
+            strlen($input->kind) > 64
+            || preg_match('/\A[a-z0-9_.-]+\z/', $input->kind) !== 1
+            || ! self::isValidLocalizedName($input->localizedName)
+            || strlen(json_encode(JsonDocuments::map($input->config), JSON_THROW_ON_ERROR)) > 65_536
+        ) {
             throw new InvalidArgumentException('Invalid saved view input.');
         }
 
@@ -280,5 +285,27 @@ final readonly class SqlSavedViewRepository implements SavedViewRepository
     private function scopesTable(): string
     {
         return $this->options->scopesTable;
+    }
+
+    /**
+     * @param  array<mixed, mixed>  $localizedName
+     */
+    private static function isValidLocalizedName(array $localizedName): bool
+    {
+        if ($localizedName === [] || array_is_list($localizedName)) {
+            return false;
+        }
+
+        foreach ($localizedName as $locale => $label) {
+            if (! is_string($locale) || $locale === '' || strlen($locale) > 32) {
+                return false;
+            }
+
+            if (! is_string($label) || trim($label) === '') {
+                return false;
+            }
+        }
+
+        return strlen(json_encode($localizedName, JSON_THROW_ON_ERROR)) <= 4_096;
     }
 }

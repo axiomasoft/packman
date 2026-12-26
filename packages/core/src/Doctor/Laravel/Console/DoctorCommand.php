@@ -91,7 +91,7 @@ final class DoctorCommand extends Command
     private function render(DoctorReport $report): void
     {
         foreach ($report->checks as $check) {
-            $this->line('<options=bold>'.OutputFormatter::escape($check->title).'</> <fg=gray>'.$check->key.'</>');
+            $this->line('<options=bold>'.OutputFormatter::escape($check->title).'</> <fg=gray>'.OutputFormatter::escape($check->key).'</>');
 
             if ($check->detail !== null) {
                 $this->line('  <fg=gray>detail: '.OutputFormatter::escape($check->detail).'</>');
@@ -105,7 +105,7 @@ final class DoctorCommand extends Command
                     CheckStatus::Skipped => ['skip', 'gray'],
                 };
 
-                $this->line('  <fg='.$color.'>'.$mark.'</> '.OutputFormatter::escape($finding->message).' <fg=gray>['.$finding->code.']</>');
+                $this->line('  <fg='.$color.'>'.$mark.'</> '.OutputFormatter::escape($finding->message).' <fg=gray>['.OutputFormatter::escape($finding->code).']</>');
 
                 if ($finding->remediation !== '') {
                     $this->line('       <fg=gray>remediation: '.OutputFormatter::escape($finding->remediation).'</>');

@@ -13,9 +13,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
+
+PACKAGE_NAME_RE = re.compile(r"^[a-z0-9](?:[_.-]?[a-z0-9]+)*/[a-z0-9](?:(?:[_.]|-{1,2})?[a-z0-9]+)*$")
+APP_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")
+GIT_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@^{}-]*$")
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "fixtures/ecosystem-consumer"
@@ -81,8 +86,10 @@ class Check:
         return output
 
     def archive_owner(self, owner: str, ref: str, version: str, baseline: bool = False) -> None:
+        if not isinstance(ref, str) or GIT_REF_RE.fullmatch(ref) is None or ".." in ref:
+            raise ValueError(f"Unsafe git ref for {owner}: {ref!r}")
         repo = self.workspace / owner
-        sha = git(repo, "rev-parse", f"{ref}^{{commit}}")
+        sha = git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}")
         label = "baseline:" + version if baseline else version
         self.receipt["repositories"].setdefault(owner, {})[label] = sha
         remote = git(repo, "remote", "get-url", "origin")
@@ -91,10 +98,15 @@ class Check:
                      if p.startswith("packages/") and p.count("/") == 2 and p.endswith("/composer.json")]
         if not manifests:
             raise RuntimeError(f"No package manifests at {owner}:{sha}")
+        resolved_archives = self.archives.resolve()
         for manifest in sorted(manifests):
             package = json.loads(git(repo, "show", f"{sha}:{manifest}"))
             name = package["name"]
+            if not isinstance(name, str) or PACKAGE_NAME_RE.fullmatch(name) is None:
+                raise RuntimeError(f"Unsafe Composer package name in {owner}:{manifest}: {name!r}")
             target = self.archives / f"{name.replace('/', '-')}-{sha}.zip"
+            if not target.resolve().is_relative_to(resolved_archives):
+                raise RuntimeError(f"Archive path escapes archives directory: {target}")
             if not target.is_file():
                 subprocess.run(["git", "-C", str(repo), "archive", "--format=zip", f"--mtime={archive_time}",
                                 f"--output={target}", f"{sha}:{manifest.rsplit('/', 1)[0]}"], check=True)
@@ -147,9 +159,11 @@ class Check:
                 package = copy.deepcopy(entry)
                 dist = package.get("dist", {})
                 url = dist.get("url", "")
-                if dist.get("type") == "zip" and url:
-                    cached = Path(cache) / package["name"] / (hashlib.sha1(url.encode()).hexdigest() + ".zip")
-                    if cached.is_file():
+                pkg_name = package.get("name", "")
+                if dist.get("type") == "zip" and url and isinstance(pkg_name, str) and PACKAGE_NAME_RE.fullmatch(pkg_name):
+                    cache_root = Path(cache).resolve()
+                    cached = Path(cache) / pkg_name / (hashlib.sha1(url.encode()).hexdigest() + ".zip")
+                    if cached.is_file() and not cached.is_symlink() and cached.resolve().is_relative_to(cache_root):
                         dist["url"] = cached.as_uri()
                 self.packages.setdefault((package["name"], package["version"]), package)
 
@@ -192,7 +206,11 @@ class Check:
         }
 
     def app(self, name: str, requirements: list[str], packman_version: str, minimal: bool = False, baseline: bool = False) -> Path:
+        if APP_NAME_RE.fullmatch(name) is None:
+            raise ValueError(f"Unsafe fixture app name: {name!r}")
         app = self.work / name
+        if not app.resolve().is_relative_to(self.work.resolve()):
+            raise ValueError(f"Fixture app path escapes work dir: {name!r}")
         app.mkdir()
         for path in ["bootstrap/cache", "config", "routes", "storage/framework/cache", "storage/framework/views",
                      "storage/logs", "storage/app/private", "database"]:

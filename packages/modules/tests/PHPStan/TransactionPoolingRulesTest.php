@@ -40,6 +40,22 @@ final class TransactionPoolingRulesTest extends RuleTestCase
         ]);
     }
 
+    public function test_set_config_without_local(): void
+    {
+        $this->rule = new NoSetWithoutLocalRule;
+
+        $this->analyse([__DIR__.'/data/set-config-without-local.php'], [
+            [
+                'Session-level SET is forbidden under transaction pooling (B-10 §7.3 п.1) — use SET LOCAL inside a transaction.',
+                13,
+            ],
+            [
+                'Session-level SET is forbidden under transaction pooling (B-10 §7.3 п.1) — use SET LOCAL inside a transaction.',
+                18,
+            ],
+        ]);
+    }
+
     public function test_session_advisory_lock(): void
     {
         $this->rule = new NoSessionAdvisoryLockRule;

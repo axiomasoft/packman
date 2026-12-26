@@ -22,6 +22,10 @@ final class ConfiguredImplementation
      */
     public static function resolve(Application $app, string $contract, string $implementation): object
     {
+        if (! $app->bound($implementation) && (! class_exists($implementation) || ! is_a($implementation, $contract, true))) {
+            throw new InvalidConfiguration([$implementation.': must implement '.$contract]);
+        }
+
         $resolved = $app->make($implementation);
 
         if (! $resolved instanceof $contract) {

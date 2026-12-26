@@ -12,12 +12,15 @@ use Packman\Modules\Contracts\Entities\EntityRegistry;
 use Packman\Modules\Contracts\Registry\ModuleRegistryCache;
 use Packman\Modules\Contracts\Registry\ModuleStateReader;
 use Packman\Modules\Data\Compiler\CompiledModule;
+use Packman\Modules\Data\Compiler\CompiledRegistry;
+use Packman\Modules\Data\Compiler\CompiledSettingDefault;
 use Packman\Modules\Data\Entities\Entity;
 use Packman\Modules\Data\Entities\FieldDefinition;
 use Packman\Modules\Data\Extenders\Menu;
 use Packman\Modules\Data\Extenders\Permissions;
 use Packman\Modules\Data\Lifecycle\ModuleActivationDecision;
 use Packman\Modules\Data\Lifecycle\ModuleManifest;
+use Packman\Modules\Data\Settings\DefaultSettingDefinition;
 use Packman\Modules\Enums\Entities\Capability;
 use Packman\Modules\Exceptions\Compiler\CompilationException;
 use Packman\Modules\Exceptions\Registry\ModuleNotFound;
@@ -522,8 +525,70 @@ it('builds the registry cache from configured Options — store, ttl and prefix 
     $cache = $this->app->make(ModuleRegistryCache::class);
     $cache->rememberEnabled('acc-9', 7, static fn (): array => ['packman/alpha' => ['state' => 'enabled', 'edition' => 'standard']]);
 
-    expect(Cache::store('array')->get('cfg-driven:account:acc-9:v7:enabled'))
+    expect(Cache::store('array')->get('cfg-driven:account:'.hash('sha256', 'acc-9').':v7:enabled'))
         ->toBe(['packman/alpha' => ['state' => 'enabled', 'edition' => 'standard']]);
+});
+
+it('isolates account cache keys via SHA-256 against delimiter collisions', function (): void {
+    $cache = new RepositoryModuleRegistryCache(
+        Cache::store('array'),
+        ModulesOptions::fromArray(['cache' => ['ttl' => 3600, 'prefix' => 'collision']]),
+    );
+
+    $first = $cache->rememberEnabled('a:v2', 1, static fn (): array => ['packman/alpha' => ['state' => 'enabled', 'edition' => 'pro']]);
+    $second = $cache->rememberEnabled('a', 2, static fn (): array => ['packman/beta' => ['state' => 'enabled', 'edition' => 'free']]);
+
+    expect($first)->toHaveKey('packman/alpha')
+        ->and($second)->toHaveKey('packman/beta')
+        ->and($second)->not->toHaveKey('packman/alpha');
+});
+
+it('enforces restrictive permissions, rejects symlinks, rejects sensitive plaintext defaults, and detects cache tampering', function (): void {
+    $dir = sys_get_temp_dir().'/packman_mod_sec_'.bin2hex(random_bytes(6));
+    $path = $dir.'/modules.php';
+    $compiled = (new RegistryCompiler)->compile([(new P15CompiledStubModule)->manifest()]);
+
+    try {
+        CompiledModuleRegistry::writeAtomic($path, [new CompiledModule('packman/p15-stub', 'P15 Stub', 'pft', [], [], [])], $compiled);
+
+        expect(fileperms($path) & 0777)->toBe(0640)
+            ->and(fileperms($dir) & 0777)->toBe(0750);
+
+        // Tampering with a runtime slice in the cache file breaks integrity verification.
+        $raw = require $path;
+        $raw['modules'][0]['title'] = 'Tampered';
+        file_put_contents($path, "<?php\n\nreturn ".var_export($raw, true).";\n");
+
+        $registry = newModuleRegistry($path, new ArrayModuleStateReader);
+        expect(fn () => $registry->all())->toThrow(CompilationException::class, 'integrity');
+
+        // Symlinked cache file is rejected on both read and write.
+        $link = $dir.'/link.php';
+        symlink($path, $link);
+        expect(fn () => CompiledModuleRegistry::writeAtomic($link, []))->toThrow(RuntimeException::class, 'symlink')
+            ->and(fn () => newModuleRegistry($link, new ArrayModuleStateReader)->all())->toThrow(CompilationException::class, 'not a regular file');
+        unlink($link);
+
+        // Non-null plaintext default for a sensitive setting is refused before writing compiled cache.
+        $sensitiveRegistry = new CompiledRegistry(
+            [], [], [], [], [], [], [], [],
+            settings: [new CompiledSettingDefault('sec', DefaultSettingDefinition::make('api_key', 'plain-secret')->sensitive())],
+        );
+        expect(fn () => CompiledModuleRegistry::writeAtomic($path, [], $sensitiveRegistry))
+            ->toThrow(CompilationException::class, 'sensitive setting');
+
+        // Null default for a sensitive setting is permitted.
+        $safeSensitiveRegistry = new CompiledRegistry(
+            [], [], [], [], [], [], [], [],
+            settings: [new CompiledSettingDefault('sec', DefaultSettingDefinition::make('api_key', null)->sensitive())],
+        );
+        CompiledModuleRegistry::writeAtomic($path, [], $safeSensitiveRegistry);
+        expect(newModuleRegistry($path, new ArrayModuleStateReader)->compiled()->settings)->toHaveCount(1);
+    } finally {
+        @unlink($dir.'/link.php');
+        @unlink($path);
+        @rmdir($dir);
+    }
 });
 
 it('resolves the enabled-set cache inside the current host scope', function (): void {
