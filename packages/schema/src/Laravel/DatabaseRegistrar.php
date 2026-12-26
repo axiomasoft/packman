@@ -40,7 +40,7 @@ final class DatabaseRegistrar implements PackageRegistrar
         $app->singletonIf(SchemaOwnership::class, static fn (): SchemaOwnership => new ScopedOwnershipRegistry);
 
         $app->singletonIf(TableNames::class, static function (Application $app): TableNames {
-            $options = $app->make(SchemaOptions::class);
+            $options = self::resolveOptions($app);
 
             return new TableNames(
                 prefix: $options->tablePrefix,
@@ -62,7 +62,7 @@ final class DatabaseRegistrar implements PackageRegistrar
                 };
             }
 
-            $options = $app->make(SchemaOptions::class);
+            $options = self::resolveOptions($app);
             $db = $app->make('db');
 
             return new DefaultSchemaMigrator(
