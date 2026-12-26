@@ -9,7 +9,7 @@ each adapter refuses a missing frame. It reads local source including pending ch
 Run the full installed-package check from the Packman checkout.
 
 ```sh
-./bin/php84 python3 scripts/verify-ecosystem.py
+./bin/php85 python3 scripts/verify-ecosystem.py
 ```
 
 PHP 8.5, Composer, Git, SQLite, Packman's installed development dependencies and

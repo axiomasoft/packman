@@ -43,8 +43,13 @@ final readonly class ErrorCodeSchemaGenerator
             $manifestPath = rtrim($rootPath, '/').'/'.trim($pkg['path'], '/').'/resources/contracts/error-codes.json';
 
             if ($entries === []) {
-                if (is_file($manifestPath) && ! $write) {
-                    $diagnostics[] = sprintf('[%s] Stale error-codes.json found for package with zero ErrorCode enums.', $pkg['name']);
+                if (is_file($manifestPath)) {
+                    if ($write) {
+                        unlink($manifestPath);
+                        $changed[] = $pkg['path'].'/resources/contracts/error-codes.json';
+                    } else {
+                        $diagnostics[] = sprintf('[%s] Stale error-codes.json found for package with zero ErrorCode enums.', $pkg['name']);
+                    }
                 }
 
                 continue;

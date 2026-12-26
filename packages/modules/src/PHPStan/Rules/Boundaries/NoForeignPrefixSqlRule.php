@@ -18,30 +18,31 @@ use PHPStan\Rules\Rule;
 use PHPStan\Rules\RuleErrorBuilder;
 
 /**
- * Модуль не трогает таблицы чужого префикса напрямую — только через
- * контракты владельца.
+ * A module must never touch tables belonging to a foreign prefix directly —
+ * only through the owning module's contracts.
  *
- * Владельца определяет конфиг `parameters.packmanModules.modulePrefixes`
- * (PSR-4-неймспейс модуля → его `tablePrefix` из манифеста): статически связать
- * файл с манифестом нельзя, поэтому карта задаётся в neon пакета модуля. Код вне
- * карты (ядро, тесты, приложение) правило не трогает — ложных срабатываний нет.
+ * Ownership comes from `parameters.packmanModules.modulePrefixes`
+ * (module PSR-4 namespace -> manifest `tablePrefix`): because a file cannot be
+ * statically mapped back to its manifest, the map is declared in the package's
+ * neon config. Code outside this map (core, tests, app) is skipped with zero
+ * false positives.
  *
  * @implements Rule<CallLike>
  */
 #[Spi(kind: SpiKind::Call, since: '1.0')]
 final readonly class NoForeignPrefixSqlRule implements Rule
 {
-    /** Префиксы ядра — их не может трогать ни один модуль. */
+    /** Core prefixes — no module may touch these tables directly. */
     private const array CORE_PREFIXES = ['sys', 'mod'];
 
     /**
-     * Методы, чей первый строковый аргумент — ИМЯ ТАБЛИЦЫ целиком (не SQL-текст):
-     * `DB::table()`/`Schema::*`. Матчится по полному совпадению строки, не regex-сканом.
+     * Methods whose first string argument is the ENTIRE table name (not raw SQL):
+     * `DB::table()`/`Schema::*`. Matched as a full literal rather than regex-scanned.
      */
     private const array TABLE_NAME_METHODS = ['table', 'from', 'create', 'drop', 'dropifexists', 'hastable', 'rename'];
 
     /**
-     * @param  array<string, string>  $modulePrefixes  PSR-4-неймспейс модуля => tablePrefix
+     * @param  array<string, string>  $modulePrefixes  Module PSR-4 namespace => tablePrefix.
      */
     public function __construct(private array $modulePrefixes) {}
 
@@ -82,8 +83,8 @@ final readonly class NoForeignPrefixSqlRule implements Rule
     }
 
     /**
-     * `DB::table('x')`/`Schema::create('x', ...)` и т.п. — первый строковый аргумент
-     * ЦЕЛИКОМ является именем таблицы, сравниваем без regex-скана по позициям.
+     * `DB::table('x')`/`Schema::create('x', ...)` etc. — the first string argument
+     * is the entire table name and is checked directly without SQL position scanning.
      */
     private function isTableNameCall(CallLike $node): bool
     {
@@ -110,7 +111,7 @@ final readonly class NoForeignPrefixSqlRule implements Rule
             return [];
         }
 
-        // Только первый аргумент — второй/третий у Schema::rename()/create() не имена таблиц.
+        // Only the first argument — the second/third arguments of Schema::rename()/create() are not table names.
         $tables = [];
 
         foreach ($scope->getType($args[0]->value)->getConstantStrings() as $constantString) {
@@ -131,9 +132,9 @@ final readonly class NoForeignPrefixSqlRule implements Rule
     }
 
     /**
-     * Raw-SQL методы (`DB::select`/`DB::statement`/…): чужой префикс детектится ТОЛЬКО
-     * на позиции имени таблицы — токен, идущий сразу за `FROM`/`JOIN`/`INTO`/`UPDATE`/`TABLE`.
-     * Любое другое вхождение `xx_yyy` (колонка, алиас, строковое значение) — легально.
+     * Raw-SQL methods (`DB::select`/`DB::statement`/...): a foreign prefix is detected ONLY
+     * in a table-name position — the token immediately following `FROM`/`JOIN`/`INTO`/`UPDATE`/`TABLE`.
+     * Any other occurrence of `xx_yyy` (column, alias, string value) is allowed.
      *
      * @param  list<string>  $knownPrefixes
      * @return list<string>

@@ -20,11 +20,11 @@ use PHPStan\Rules\Rule;
 use PHPStan\Rules\RuleErrorBuilder;
 
 /**
- * Писать в `sys_*`/`mod_*` можно только через контракты ядра
- * (Settings/Audit/ModuleLifecycle/…), не запросом из модуля.
+ * Writes to `sys_*`/`mod_*` tables are only permitted through core contracts
+ * (Settings/Audit/ModuleLifecycle/...), never directly from module queries.
  *
- * Владельцы контрактов (`parameters.packmanModules.systemTableNamespaces`) исключены —
- * именно они и есть легальная реализация записи.
+ * Contract owners (`parameters.packmanModules.systemTableNamespaces`) are excluded
+ * because they implement the legal write path.
  *
  * @implements Rule<CallLike>
  */
@@ -45,7 +45,7 @@ final readonly class NoDirectSystemTableWriteRule implements Rule
     private const string WRITE_SQL = '/\b(?:insert\s+into|update|delete\s+from|alter\s+table|drop\s+table|truncate(?:\s+table)?)\s+"?((?:sys|mod)_[a-z0-9_]+)/i';
 
     /**
-     * @param  list<string>  $systemTableNamespaces  неймспейсы-владельцы контрактов ядра
+     * @param  list<string>  $systemTableNamespaces  Namespaces owning core contracts.
      */
     public function __construct(private array $systemTableNamespaces) {}
 
@@ -127,7 +127,7 @@ final readonly class NoDirectSystemTableWriteRule implements Rule
     }
 
     /**
-     * Ищет `->table('sys_…')`/`->from('mod_…')` в цепочке получателя write-вызова.
+     * Searches for `->table('sys_...')`/`->from('mod_...')` in the receiver chain of a write call.
      */
     private function systemTableInChain(Expr $expr, Scope $scope): ?string
     {
@@ -153,11 +153,10 @@ final readonly class NoDirectSystemTableWriteRule implements Rule
     }
 
     /**
-     * Миграции — anonymous `return new class extends Migration {…}` без `namespace`
-     * (обязательное соглашение пакетных миграций — не коллидировать с миграцией
-     * потребителя), поэтому `isCoreOwner()` (по неймспейсу) их не видит. Миграция —
-     * легальный владелец таблицы, которую сама создаёт: она и есть DDL-источник
-     * истины для `sys_*`/`mod_*`, отличный от рантайм-контрактов (Settings/Audit/…).
+     * Migrations use anonymous `return new class extends Migration {...}` without a namespace
+     * (standard package migration convention to avoid colliding with consumer migrations), so
+     * `isCoreOwner()` cannot match them by namespace. A migration is the legitimate DDL owner
+     * of the `sys_*`/`mod_*` tables it creates, distinct from runtime contracts (Settings/Audit/...).
      */
     private function isMigrationFile(Scope $scope): bool
     {

@@ -8,8 +8,8 @@ use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
 
 /**
- * Session-level advisory lock переживает транзакцию и остаётся висеть на
- * чужом клиенте пула. Легальны только транзакционные `*_xact_*`.
+ * Session-level advisory locks outlive the transaction and remain held on
+ * another pool client. Only transaction-scoped `*_xact_*` locks are allowed.
  */
 #[Spi(kind: SpiKind::Call, since: '1.0')]
 final class NoSessionAdvisoryLockRule extends AbstractDatabaseCallRule

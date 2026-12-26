@@ -19,13 +19,13 @@ use PHPStan\Rules\Rule;
 use PHPStan\Rules\RuleErrorBuilder;
 
 /**
- * Fs-операции модуля не выходят за его директорию — запись в чужие пути
- * ломает изоляцию и переживает деплой контейнера.
+ * Module filesystem operations must stay inside the module's own directory —
+ * writing to external paths breaks isolation and fails across container deploys.
  *
- * Статически виден только путь-константа: абсолютный путь или обход `..` — ошибка;
- * вычисляемый путь (`storage_path(...)`, конкатенация с переменной) правило не
- * трогает, чтобы не давать ложных срабатываний. Скоуп — неймспейсы модулей из
- * `parameters.packmanModules.moduleNamespaces` (ядро и приложение не затрагиваются).
+ * Only constant paths are checked statically: absolute paths or `..` traversal
+ * are rejected; dynamic paths (`storage_path(...)`, variable concatenations)
+ * are ignored to avoid false positives. Scoped to module namespaces configured
+ * in `parameters.packmanModules.moduleNamespaces` (core and app code are skipped).
  *
  * @implements Rule<FuncCall>
  */
@@ -88,9 +88,9 @@ final readonly class NoFsOutsideModuleRule implements Rule
     }
 
     /**
-     * `__DIR__`/`__FILE__`-относительный путь — это путь внутри самого модуля;
-     * PHPStan разворачивает его в абсолютную строку, и без этой проверки штатный
-     * `file_get_contents(__DIR__.'/stub.php')` давал бы ложное срабатывание.
+     * Paths anchored to `__DIR__`/`__FILE__` stay inside the module itself;
+     * PHPStan evaluates them to absolute strings, so without this guard
+     * legitimate `file_get_contents(__DIR__.'/stub.php')` calls would be flagged.
      */
     private function anchoredToOwnFile(Expr $expr): bool
     {

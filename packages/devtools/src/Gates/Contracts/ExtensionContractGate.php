@@ -128,6 +128,6 @@ final readonly class ExtensionContractGate implements QualityGate
 
         $positional = $args[$position] ?? null;
 
-        return $positional instanceof Arg ? $positional->value : null;
+        return $positional instanceof Arg && $positional->name === null ? $positional->value : null;
     }
 }

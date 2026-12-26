@@ -25,7 +25,7 @@ use RuntimeException;
  * {@see CompiledModuleRegistry} to read on the hot path. Wired into
  * `php artisan optimize` (deploy) by {@see ModulesServiceProvider}.
  *
- * @internal spec: B-10 §5.2, §7.4 п.7, P1.15
+ * @internal spec: B-10 §5.2, §7.4 item 7, P1.15
  */
 #[Internal]
 final class CompileModulesCommand extends Command

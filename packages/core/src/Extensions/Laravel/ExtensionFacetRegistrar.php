@@ -93,51 +93,16 @@ final class ExtensionFacetRegistrar
             }
 
             if ($optionsClass !== null && is_subclass_of($optionsClass, OptionsFactory::class)) {
-                $app->singletonIf($optionsClass, static function (Application $app) use ($optionsClass, $configRoot): OptionsFactory {
-                    if (! $app->bound(Repository::class)) {
-                        return $optionsClass::fromArray([], $configRoot);
-                    }
-
-                    $repo = $app->make(Repository::class);
-
-                    if (! $repo->has($configRoot)) {
-                        return $optionsClass::fromArray([], $configRoot);
-                    }
-
-                    $raw = $repo->get($configRoot);
-
-                    if (! is_array($raw)) {
-                        throw new InvalidConfiguration([$configRoot.': expected an array']);
-                    }
-
-                    return $optionsClass::fromArray($raw, $configRoot);
-                });
+                $app->singletonIf(
+                    $optionsClass,
+                    static fn (Application $app): OptionsFactory => self::resolveOptions($app, $optionsClass, $configRoot),
+                );
 
                 ConfigSectionRegistration::registerValidator(
                     $app,
                     $optionsClass,
                     static function () use ($app, $optionsClass, $configRoot): void {
-                        if (! $app->bound(Repository::class)) {
-                            $optionsClass::fromArray([], $configRoot);
-
-                            return;
-                        }
-
-                        $repo = $app->make(Repository::class);
-
-                        if (! $repo->has($configRoot)) {
-                            $optionsClass::fromArray([], $configRoot);
-
-                            return;
-                        }
-
-                        $raw = $repo->get($configRoot);
-
-                        if (! is_array($raw)) {
-                            throw new InvalidConfiguration([$configRoot.': expected an array']);
-                        }
-
-                        $optionsClass::fromArray($raw, $configRoot);
+                        self::resolveOptions($app, $optionsClass, $configRoot);
                     },
                 );
             }
@@ -217,6 +182,28 @@ final class ExtensionFacetRegistrar
 
             $dir = $parent;
         }
+    }
+
+    /** @param class-string<OptionsFactory> $optionsClass */
+    private static function resolveOptions(Application $app, string $optionsClass, string $configRoot): OptionsFactory
+    {
+        if (! $app->bound(Repository::class)) {
+            return $optionsClass::fromArray([], $configRoot);
+        }
+
+        $repo = $app->make(Repository::class);
+
+        if (! $repo->has($configRoot)) {
+            return $optionsClass::fromArray([], $configRoot);
+        }
+
+        $raw = $repo->get($configRoot);
+
+        if (! is_array($raw)) {
+            throw new InvalidConfiguration([$configRoot.': expected an array']);
+        }
+
+        return $optionsClass::fromArray($raw, $configRoot);
     }
 
     /** @param class-string $class */

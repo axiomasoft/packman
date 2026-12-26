@@ -11,4 +11,4 @@ Coordinate changes across `axiomasoft/packman-monorepo` without breaking the L1-
 
 - Scope every task against `packman.json` and `schemas/profiles/*.profile.json`.
 - Partition parallel work cleanly across disjoint packages (`core`, `schema`, `plugins`, `modules`, `panels`, `filament`, `testkit`, `devtools`).
-- Require fresh verification of `./bin/php84 composer gate`, `composer analyse`, `composer lint:check`, `composer refactor:check`, `composer test`, and `composer test:pg` before closing work.
+- Require fresh verification of `./bin/php85 composer gate`, `composer analyse`, `composer lint:check`, `composer refactor:check`, `composer test`, and `composer test:pg` before closing work.

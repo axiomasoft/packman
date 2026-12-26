@@ -5,8 +5,6 @@ declare(strict_types=1);
 use Rector\CodeQuality\Rector\ClassMethod\LocallyCalledStaticMethodToNonStaticRector;
 use Rector\CodeQuality\Rector\If_\ExplicitNullableObjectInstanceRector;
 use Rector\Config\RectorConfig;
-use Rector\DeadCode\Rector\ClassMethod\RemoveUnusedPublicMethodParameterRector;
-use Rector\DeadCode\Rector\ClassMethod\RemoveUselessUnionReturnDocblockRector;
 use Rector\Php80\Rector\Class_\ClassPropertyAssignToConstructorPromotionRector;
 use Rector\Php81\Rector\Property\ReadOnlyPropertyRector;
 use Rector\Php82\Rector\Class_\ReadOnlyClassRector;
@@ -37,12 +35,6 @@ return RectorConfig::configure()
         ContainerBindConcreteWithClosureOnlyRector::class,
         ServerVariableToRequestFacadeRector::class => [
             __DIR__.'/packages/modules/src/Laravel/ModulesBootRegistrar.php',
-        ],
-        RemoveUnusedPublicMethodParameterRector::class => [
-            __DIR__.'/packages/modules/src/Internal/Compiler/CompilationValidator.php',
-        ],
-        RemoveUselessUnionReturnDocblockRector::class => [
-            __DIR__.'/packages/modules/src/Internal/Lifecycle/DatabaseModuleLifecycle.php',
         ],
     ])
     ->withConfiguredRule(ClassPropertyAssignToConstructorPromotionRector::class, [

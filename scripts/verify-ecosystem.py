@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise archived owner snapshots in real Laravel applications, entirely locally.
 
-Run from Packman: ./bin/php84 python3 scripts/verify-ecosystem.py
+Run from Packman: ./bin/php85 python3 scripts/verify-ecosystem.py
 The nine sibling repositories and Composer/PHP 8.5 are required. No owner checkout is
 modified. Receipts, Composer logs and the upgraded application remain under build/.
 """
@@ -111,7 +111,7 @@ class Check:
 
     def source_governance(self) -> None:
         if not (ROOT / "vendor/autoload.php").is_file():
-            raise RuntimeError("Install Packman's development dependencies with ./bin/php84 composer install first")
+            raise RuntimeError("Install Packman's development dependencies with ./bin/php85 composer install first")
         if git(ROOT, "status", "--porcelain"):
             raise RuntimeError("The current Packman gate source must be committed before verification")
         self.receipt["source_governance_tool"] = {"root": str(ROOT), "sha": git(ROOT, "rev-parse", "HEAD")}

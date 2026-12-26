@@ -15,12 +15,13 @@ use PHPStan\Rules\Rule;
 use PHPStan\Rules\RuleErrorBuilder;
 
 /**
- * База правил, читающих SQL из строковых аргументов DB/Schema-вызовов.
+ * Base rule inspecting constant SQL string arguments in DB/Schema calls.
  *
- * Запреты консервативнее фактических возможностей инфраструктуры: PgBouncer ≥1.21
- * с `max_prepared_statements` проносит protocol-level PREPARE, а NOTIFY (без LISTEN)
- * переживает transaction pooling. Ядро запрещает это целиком — код
- * модуля не должен зависеть от версии и настроек пулера.
+ * Prohibitions are intentionally stricter than specific pooler capabilities:
+ * PgBouncer >= 1.21 with `max_prepared_statements` supports protocol-level
+ * PREPARE, and NOTIFY (without LISTEN) survives transaction pooling. Core
+ * forbids them unconditionally so module code never depends on pooler versions
+ * or configuration.
  *
  * @implements Rule<CallLike>
  */

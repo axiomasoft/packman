@@ -34,7 +34,7 @@ All 16 gates are registered in `Packman\DevTools\Gates\Runner\GateRunner::defaul
 - **PHPStan (`phpstan.neon`):** Runs at `level: max` with `larastan/larastan`, `phpstan/phpstan-strict-rules`, `bleedingEdge.neon`, `checkModelProperties: true`, `checkPhpDocMissingReturn: true`, and `reportUnmatchedIgnoredErrors: true`.
 - **Modules AST Rules (`packages/modules/extension.neon`):** Registers 9 concrete PHPStan rules in `Packman\Modules\PHPStan\Rules\*` covering PostgreSQL pooling safety (`NoSetWithoutLocalRule`, `NoSessionAdvisoryLockRule`, `NoListenNotifyRule`, `NoTempTableRule`, `NoSqlPrepareRule`, `NoEvalRule`) and module boundaries (`NoForeignPrefixSqlRule`, `NoFsOutsideModuleRule`, `NoDirectSystemTableWriteRule`).
 - **Pint (`pint.json` & `packages/devtools/config/pint.base.json`):** Enforces `laravel` preset plus `blank_line_before_statement`, `global_namespace_import`, and multiline trailing commas.
-- **Rector (`rector.php` & `Packman\DevTools\Rector\PackmanRectorSet`):** Applies PHP 8.4 + Laravel sets alongside custom rules `BoundarySafeStringClassRector`, `DispatchToHelperFunctionsRector`, and `ServerVariableToRequestFacadeRector`.
+- **Rector (`rector.php` & `Packman\DevTools\Rector\PackmanRectorSet`):** Applies PHP 8.5 + Laravel sets alongside custom rules `BoundarySafeStringClassRector`, `DispatchToHelperFunctionsRector`, and `ServerVariableToRequestFacadeRector`.
 
 ---
 
@@ -50,7 +50,7 @@ All 16 gates are registered in `Packman\DevTools\Gates\Runner\GateRunner::defaul
 From Packman, with the ten existing repositories checked out under the same parent:
 
 ```sh
-./bin/php84 python3 scripts/verify-ecosystem.py
+./bin/php85 python3 scripts/verify-ecosystem.py
 ```
 
 The runner uses exact Git source archives, separate real Laravel applications and normal
@@ -98,7 +98,7 @@ Sockit/Proxyma/Commerz PostgreSQL protocols are not certified by the joint SQLit
 | PHPStan (level max) | `composer analyse` with cached `build/phpstan` results |
 | Gates, contracts & release feed | `bin/packman gate`, `php-api`, `error-codes`, `config-schema`, `ai:sync`, `split --dry-run`, and `tests/scripts/test_*.py` |
 | Security advisories | `composer security:audit` (`composer audit --abandoned=report`) |
-| SQLite tests | `composer test:parallel` across PHP `8.4` (`highest` + `lowest`), `8.5`, and `8.6` (all tests outside `pg` and `pg19`) |
+| SQLite tests | `composer test:parallel` across PHP `8.5` (`highest` + `lowest`) and `8.6` (all tests outside `pg` and `pg19`) |
 | PostgreSQL tests | `composer test:pg` on PostgreSQL 16 and 19, plus `composer test:pg19` on PostgreSQL 19 against a native service container |
 | Consumer fixtures | Parallel lanes for `standalone-php-consumer`, `standalone-laravel-consumer`, and PostgreSQL-backed `modular-platform-consumer` |
 | CI status gate | Aggregates all upstream jobs into a single stable status check |

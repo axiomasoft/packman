@@ -102,11 +102,11 @@ final readonly class RuntimeGlobalsGate implements QualityGate
 
                 /** @var list<ArrayDimFetch> $fetches */
                 $fetches = $finder->findInstanceOf($ast, ArrayDimFetch::class);
-                /** @var array<int, true> $reportedArgvLines */
-                $reportedArgvLines = [];
+                /** @var array<int, true> $exemptArgvVars */
+                $exemptArgvVars = [];
                 foreach ($fetches as $fetch) {
                     if ($isLaravelCliProbe && $fetch->var instanceof Variable && $fetch->var->name === '_SERVER' && $fetch->dim instanceof String_ && $fetch->dim->value === 'argv') {
-                        $reportedArgvLines[$fetch->var->getStartLine()] = true;
+                        $exemptArgvVars[spl_object_id($fetch->var)] = true;
                     }
                 }
 
@@ -117,7 +117,7 @@ final readonly class RuntimeGlobalsGate implements QualityGate
                         continue;
                     }
 
-                    if ($variable->name === '_SERVER' && isset($reportedArgvLines[$variable->getStartLine()])) {
+                    if ($variable->name === '_SERVER' && isset($exemptArgvVars[spl_object_id($variable)])) {
                         continue;
                     }
 

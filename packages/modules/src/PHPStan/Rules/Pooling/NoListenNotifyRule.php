@@ -8,11 +8,11 @@ use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
 
 /**
- * LISTEN/NOTIFY — сессионный канал; через пулер подписка уезжает на чужой
- * бекенд. Легальный путь доставки — контракт `PubSub`.
+ * LISTEN/NOTIFY is a session-level channel; through a transaction pooler
+ * subscriptions leak onto another backend. Use the `PubSub` contract instead.
  *
- * Запрет тотален СОЗНАТЕЛЬНО: PgBouncer фактически проносит NOTIFY (не LISTEN),
- * но код модуля не должен зависеть от версии и настроек пулера.
+ * The ban is intentionally unconditional: PgBouncer can forward NOTIFY
+ * (not LISTEN), but module code must not depend on pooler version or settings.
  */
 #[Spi(kind: SpiKind::Call, since: '1.0')]
 final class NoListenNotifyRule extends AbstractDatabaseCallRule

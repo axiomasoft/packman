@@ -17,7 +17,7 @@ use Packman\Modules\Data\Compiler\InstalledPackageVersion;
  * packages is legal, and `requires` between manifests being compiled
  * together is still checked against each other regardless of this list.
  *
- * @internal spec: AC-2, B-10 §7.4 п.4
+ * @internal spec: AC-2, B-10 §7.4 item 4
  */
 #[Internal]
 final class InstalledPackages
@@ -80,8 +80,33 @@ final class InstalledPackages
         return $versions;
     }
 
+    /**
+     * @param  list<string>  $packageTypes
+     * @return list<array<array-key, mixed>>
+     */
+    public static function packagesOfTypes(?string $installedJsonPath, array $packageTypes): array
+    {
+        $matched = [];
+
+        foreach (self::packages($installedJsonPath) as $package) {
+            if (! is_array($package)) {
+                continue;
+            }
+
+            $type = $package['type'] ?? null;
+
+            if (! is_string($type) || ! in_array($type, $packageTypes, true)) {
+                continue;
+            }
+
+            $matched[] = $package;
+        }
+
+        return $matched;
+    }
+
     /** @return list<mixed> */
-    private static function packages(?string $installedJsonPath): array
+    public static function packages(?string $installedJsonPath): array
     {
         $path = $installedJsonPath;
 

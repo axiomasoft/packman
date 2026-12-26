@@ -14,16 +14,16 @@ use PhpParser\Node\Name;
 use PHPStan\Analyser\Scope;
 
 /**
- * Распознавание обращений к БД (`DB::`/`Schema::`, методы с SQL-аргументом) и
- * извлечение из них строк-констант. Общая часть правил packman/modules lint.
+ * Detects database calls (`DB::`/`Schema::` and methods taking SQL arguments)
+ * and extracts constant string arguments. Shared helper for packman/modules lint rules.
  */
 #[Spi(kind: SpiKind::Call, since: '1.0')]
 final class DatabaseCall
 {
-    /** Фасады, любой вызов которых считается обращением к БД. */
+    /** Facades where any static call is treated as a database access. */
     private const array FACADES = ['db', 'schema'];
 
-    /** Методы, чей строковый аргумент считается SQL (на любом получателе). */
+    /** Methods whose string arguments are treated as SQL on any receiver. */
     private const array SQL_METHODS = [
         'statement', 'unprepared', 'raw', 'select', 'selectone', 'selectresultsets',
         'scalar', 'cursor', 'exec', 'query', 'prepare', 'insert', 'update', 'delete',
@@ -49,7 +49,7 @@ final class DatabaseCall
     }
 
     /**
-     * Строки-константы аргументов вызова (литералы, конкатенации литералов, константы).
+     * Constant string arguments of a call (literals, literal concatenations, constants).
      *
      * @return list<string>
      */
@@ -67,7 +67,7 @@ final class DatabaseCall
     }
 
     /**
-     * SQL, разбитый на отдельные statement'ы — чтобы `UPDATE t SET x=1` не читался как `SET`.
+     * Splits SQL into individual statements so `UPDATE t SET x=1` is not mistaken for `SET`.
      *
      * @return list<string>
      */

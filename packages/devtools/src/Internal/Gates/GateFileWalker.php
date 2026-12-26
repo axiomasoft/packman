@@ -6,6 +6,7 @@ namespace Packman\DevTools\Internal\Gates;
 
 use LogicException;
 use Packman\Attributes\Internal;
+use PhpParser\Node\Name\FullyQualified;
 use PhpParser\Node\Stmt;
 use PhpParser\Node\Stmt\ClassLike;
 use PhpParser\Node\Stmt\GroupUse;
@@ -44,6 +45,9 @@ final class GateFileWalker
     /** @var array<string, list<string>> */
     private static array $internals = [];
 
+    /** @var array<string, list<string>> */
+    private static array $referenced = [];
+
     /** @var array<string, string|null> */
     private static array $resolved = [];
 
@@ -58,11 +62,18 @@ final class GateFileWalker
         self::$statements = [];
         self::$imports = [];
         self::$internals = [];
+        self::$referenced = [];
         self::$resolved = [];
     }
 
     /** @return list<string> */
     public function phpFiles(string $directory): array
+    {
+        return $this->filesByExtension($directory, 'php');
+    }
+
+    /** @return list<string> */
+    public function filesByExtension(string $directory, string $extension): array
     {
         if (! is_dir($directory)) {
             return [];
@@ -71,7 +82,7 @@ final class GateFileWalker
         $files = [];
         $iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($directory));
         foreach ($iterator as $file) {
-            if ($file instanceof SplFileInfo && $file->isFile() && $file->getExtension() === 'php') {
+            if ($file instanceof SplFileInfo && $file->isFile() && $file->getExtension() === $extension) {
                 $files[] = $file->getPathname();
             }
         }
@@ -147,6 +158,46 @@ final class GateFileWalker
         self::$imports[$key] = array_values(array_unique($imports));
 
         return self::$imports[$key];
+    }
+
+    /** @return list<string> */
+    public function referencedSymbols(string $phpFile): array
+    {
+        $source = $this->source($phpFile);
+
+        if ($source === null) {
+            return [];
+        }
+
+        $key = $source['key'];
+
+        if (array_key_exists($key, self::$referenced)) {
+            return self::$referenced[$key];
+        }
+
+        $ast = $this->resolvedStatements($key, $source['code']);
+
+        if ($ast === null) {
+            self::$referenced[$key] = [];
+
+            return [];
+        }
+
+        /** @var list<FullyQualified> $names */
+        $names = (new NodeFinder)->findInstanceOf($ast, FullyQualified::class);
+        $symbols = [];
+
+        foreach ($names as $name) {
+            $fqcn = $name->toString();
+
+            if (! in_array(strtolower($fqcn), ['self', 'parent', 'static'], true)) {
+                $symbols[] = $fqcn;
+            }
+        }
+
+        self::$referenced[$key] = array_values(array_unique($symbols));
+
+        return self::$referenced[$key];
     }
 
     /** @return list<string> */

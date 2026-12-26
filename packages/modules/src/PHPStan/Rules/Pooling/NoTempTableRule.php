@@ -8,8 +8,9 @@ use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
 
 /**
- * Временная таблица живёт в сессии, а не в транзакции — после коммита пул
- * отдаёт бекенд другому клиенту, и таблица «исчезает» либо течёт.
+ * Temporary tables are scoped to a session rather than a transaction — after
+ * commit the pool assigns the backend to another client, causing the table to
+ * vanish or leak across tenants.
  */
 #[Spi(kind: SpiKind::Call, since: '1.0')]
 final class NoTempTableRule extends AbstractDatabaseCallRule

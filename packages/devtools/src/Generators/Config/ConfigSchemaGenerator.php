@@ -8,8 +8,9 @@ use Packman\Attributes\Api;
 use Packman\Config\Contracts\ConfigSection;
 use Packman\Config\Data\CompileContext;
 use Packman\DevTools\Internal\Config\SchemaRecordingReader;
+use Packman\DevTools\Internal\Gates\GateFileWalker;
+use Packman\DevTools\Internal\ProjectAutoload;
 use PhpParser\Comment\Doc;
-use PhpParser\Node;
 use PhpParser\Node\Arg;
 use PhpParser\Node\ArrayItem;
 use PhpParser\Node\Expr;
@@ -30,14 +31,7 @@ use PhpParser\Node\Scalar\String_;
 use PhpParser\Node\Stmt\Class_;
 use PhpParser\Node\Stmt\Return_;
 use PhpParser\NodeFinder;
-use PhpParser\NodeTraverser;
-use PhpParser\NodeVisitor\NameResolver;
-use PhpParser\Parser;
-use PhpParser\ParserFactory;
-use RecursiveDirectoryIterator;
-use RecursiveIteratorIterator;
 use ReflectionClass;
-use SplFileInfo;
 use UnexpectedValueException;
 
 /**
@@ -46,11 +40,11 @@ use UnexpectedValueException;
 #[Api(since: '1.0')]
 final class ConfigSchemaGenerator
 {
-    private readonly Parser $parser;
+    private readonly GateFileWalker $walker;
 
     public function __construct()
     {
-        $this->parser = (new ParserFactory)->createForHostVersion();
+        $this->walker = new GateFileWalker;
     }
 
     /**
@@ -58,6 +52,15 @@ final class ConfigSchemaGenerator
      * @return array{ok: bool, diagnostics: list<string>, changed: list<string>}
      */
     public function sync(string $rootPath, array $packages, bool $write): array
+    {
+        return ProjectAutoload::run($rootPath, fn (): array => $this->syncPackages($rootPath, $packages, $write));
+    }
+
+    /**
+     * @param  list<array{name: string, path: string}>  $packages
+     * @return array{ok: bool, diagnostics: list<string>, changed: list<string>}
+     */
+    private function syncPackages(string $rootPath, array $packages, bool $write): array
     {
         $diagnostics = [];
         $changed = [];
@@ -160,13 +163,7 @@ final class ConfigSchemaGenerator
     /** @return ?array<string, mixed> */
     private function extractSchemaFromConfigFile(string $file): ?array
     {
-        $code = file_get_contents($file);
-
-        if (! is_string($code) || $code === '') {
-            return null;
-        }
-
-        $ast = $this->parser->parse($code);
+        $ast = $this->walker->parseAst($file);
 
         if ($ast === null) {
             return null;
@@ -528,31 +525,22 @@ final class ConfigSchemaGenerator
         }
 
         $sectionClasses = [];
-        $iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($srcDir));
-        foreach ($iterator as $file) {
-            if (! $file instanceof SplFileInfo || ! $file->isFile() || $file->getExtension() !== 'php') {
-                continue;
-            }
-
-            $code = file_get_contents($file->getPathname());
+        $finder = new NodeFinder;
+        foreach ($this->walker->phpFiles($srcDir) as $file) {
+            $code = file_get_contents($file);
 
             if (! is_string($code) || ! str_contains($code, 'ConfigSection')) {
                 continue;
             }
 
-            $ast = $this->parser->parse($code);
+            $resolved = $this->walker->resolvedAst($file);
 
-            if ($ast === null) {
+            if ($resolved === null) {
                 continue;
             }
 
-            $traverser = new NodeTraverser;
-            $traverser->addVisitor(new NameResolver);
-            /** @var list<Node\Stmt> $resolved */
-            $resolved = $traverser->traverse($ast);
-
             /** @var list<Class_> $classes */
-            $classes = (new NodeFinder)->findInstanceOf($resolved, Class_::class);
+            $classes = $finder->findInstanceOf($resolved, Class_::class);
             foreach ($classes as $class) {
                 if ($class->isAbstract()) {
                     continue;

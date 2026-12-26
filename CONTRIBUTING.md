@@ -4,11 +4,11 @@ Packman is a PHP 8.5 monorepo. The public packages are `axiomasoft/packman`, `pa
 
 ## Local checks
 
-Use `./bin/php84` so Composer and the test runner see PHP 8.4:
+Use `./bin/php85` so Composer and the test runner see PHP 8.5:
 
 ```sh
-./bin/php84 --check
-./bin/php84 composer install
+./bin/php85 --check
+./bin/php85 composer install
 make ci
 ```
 
@@ -23,9 +23,9 @@ Every type in `packages/*/src` declares `#[Api]`, `#[Spi]`, or `#[Internal]`. Pu
 Regenerate a manifest only when its source changed:
 
 ```sh
-./bin/php84 bin/packman php-api --write
-./bin/php84 bin/packman error-codes --write
-./bin/php84 bin/packman config-schema --write
+./bin/php85 bin/packman php-api --write
+./bin/php85 bin/packman error-codes --write
+./bin/php85 bin/packman config-schema --write
 ```
 
 The release feed in `resources/distribution/packages.json` is generated from the package manifests:
