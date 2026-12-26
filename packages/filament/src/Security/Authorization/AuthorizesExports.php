@@ -8,6 +8,7 @@ use Filament\Actions\ExportAction;
 use Filament\Actions\ExportBulkAction;
 use Filament\Facades\Filament;
 use Filament\Resources\Pages\Page as ResourcePage;
+use Filament\Resources\RelationManagers\RelationManager;
 use Filament\Tables\Contracts\HasTable;
 use Illuminate\Database\Eloquent\Model;
 use Packman\Attributes\Internal;
@@ -35,6 +36,24 @@ final class AuthorizesExports
         }
 
         $livewire = $action->getLivewire();
+        $owner = null;
+
+        if ($livewire instanceof RelationManager) {
+            $owner = FilamentContext::ownerOf($livewire);
+
+            if ($owner === null) {
+                abort(403);
+            }
+
+            if ($context->excludes('resources', $owner[0])) {
+                return;
+            }
+
+            if ($owner[1]::class !== $owner[0]::getModel() || $owner[1]->getKey() === null) {
+                abort(403);
+            }
+        }
+
         $resource = FilamentContext::resourceOf($livewire);
 
         if ($resource === null) {
@@ -71,6 +90,26 @@ final class AuthorizesExports
 
                 if ($surfaceGate instanceof DefaultFilamentSurfaceGate && ! $surfaceGate->checkGuardPanel($context->plugin, 'view', $fresh)) {
                     abort(403);
+                }
+
+                if ($owner !== null) {
+                    $ownerRecord = $owner[1];
+
+                    if (! $surfaceGate instanceof DefaultFilamentSurfaceGate) {
+                        $ownerQuery = $ownerRecord->newQuery();
+                        $ownerQuery->getQuery()->useWritePdo();
+                        $freshOwner = $ownerQuery->whereKey($ownerRecord->getKey())->first();
+
+                        if (! $freshOwner instanceof Model || $freshOwner::class !== $owner[0]::getModel()) {
+                            abort(403);
+                        }
+
+                        $ownerRecord = $freshOwner;
+                    }
+
+                    if (! $surfaceGate->authorizeResource($owner[0], 'view', $ownerRecord, $context->plugin)->allowed()) {
+                        abort(403);
+                    }
                 }
 
                 $query = $action instanceof ExportBulkAction

@@ -385,12 +385,8 @@ final readonly class DefaultFilamentSurfaceGate implements FilamentSurfaceGate
             }
         }
 
-        if (! $requiresAdmission) {
-            return true;
-        }
-
         if ($this->admission === null) {
-            return false;
+            return ! $requiresAdmission;
         }
 
         $scope = $this->resolveScope();

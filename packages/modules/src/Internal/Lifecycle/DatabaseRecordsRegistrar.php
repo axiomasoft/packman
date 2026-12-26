@@ -29,6 +29,8 @@ final readonly class DatabaseRecordsRegistrar implements RecordsRegistrar
     /** @param  array<string, mixed>  $meta */
     public function claim(string $module, string $recordType, string $reference, array $meta = []): void
     {
+        OwnedSchemaGuard::assertValidClaim($recordType, $reference);
+
         $now = $this->clock->now()->format('Y-m-d H:i:s.u');
         $identity = ['module_name' => $module, 'record_type' => $recordType, 'reference' => $reference];
         $table = $this->connections->connection($this->connection)->table($this->recordsTable);

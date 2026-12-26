@@ -150,8 +150,15 @@ final class EcosystemAiSynchronizer
 
             $dir = dirname($target);
 
+            if (! $this->isSafeWriteTarget($root, $target)) {
+                $writeOk = false;
+                $notes[] = "Refused unsafe AI sync write target: {$relative}";
+
+                continue;
+            }
+
             if (! is_dir($dir)) {
-                mkdir($dir, 0775, true);
+                mkdir($dir, 0755, true);
             }
 
             file_put_contents($target, $body);
@@ -166,7 +173,7 @@ final class EcosystemAiSynchronizer
             foreach ($orphans as $orphan) {
                 $target = $root.'/'.$orphan;
 
-                if (! is_file($target)) {
+                if (! is_file($target) || is_link($target) || ! $this->isSafeWriteTarget($root, $target)) {
                     continue;
                 }
 
@@ -247,6 +254,8 @@ final class EcosystemAiSynchronizer
             }
         }
 
+        $realRoot = realpath($root);
+
         foreach (['preserve', 'preserved'] as $key) {
             $configured = $manifest[$key] ?? null;
 
@@ -255,13 +264,26 @@ final class EcosystemAiSynchronizer
             }
 
             foreach ($configured as $entry) {
-                if (! is_string($entry)) {
+                if (! is_string($entry) || str_contains($entry, "\0") || str_contains($entry, '\\')) {
                     continue;
                 }
 
                 $relative = ltrim(trim($entry), '/');
 
-                if ($relative !== '' && is_file($root.'/'.$relative)) {
+                if ($relative === '' || in_array('..', explode('/', $relative), true)) {
+                    continue;
+                }
+
+                $candidate = $root.'/'.$relative;
+                $realCandidate = realpath($candidate);
+
+                if (
+                    is_string($realRoot)
+                    && is_string($realCandidate)
+                    && ! is_link($candidate)
+                    && is_file($realCandidate)
+                    && str_starts_with($realCandidate, $realRoot.DIRECTORY_SEPARATOR)
+                ) {
                     $preserved[] = $relative;
                 }
             }
@@ -320,14 +342,51 @@ final class EcosystemAiSynchronizer
         $items = [];
 
         foreach ($files as $file) {
+            if (is_link($file)) {
+                continue;
+            }
+
+            $slug = pathinfo($file, PATHINFO_FILENAME);
+
+            if (preg_match('/\A[a-zA-Z0-9._-]+\z/', $slug) !== 1 || str_contains($slug, '..')) {
+                continue;
+            }
+
             $raw = file_get_contents($file);
 
             if (is_string($raw)) {
-                $items[pathinfo($file, PATHINFO_FILENAME)] = $raw;
+                $items[$slug] = $raw;
             }
         }
 
         return $items;
+    }
+
+    private function isSafeWriteTarget(string $root, string $target): bool
+    {
+        if (str_contains($target, "\0") || is_link($target)) {
+            return false;
+        }
+
+        $prefix = rtrim($root, '/').'/';
+
+        if (! str_starts_with($target, $prefix)) {
+            return false;
+        }
+
+        $relative = substr($target, strlen($prefix));
+
+        if ($relative === '' || in_array('..', explode('/', $relative), true)) {
+            return false;
+        }
+
+        for ($path = $target; $path !== $root && $path !== dirname($path); $path = dirname($path)) {
+            if (is_link($path)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private function renderCodexAgentToml(string $slug, string $markdown): string
@@ -341,6 +400,11 @@ final class EcosystemAiSynchronizer
         $sandbox = $this->escapeTomlString($meta['sandbox_mode'] ?? 'workspace-write');
 
         $instructions = str_replace(['\\', '"""'], ['\\\\', '\\"""'], trim($body));
+
+        if (str_ends_with($instructions, '"')) {
+            $instructions = substr($instructions, 0, -1).'\\"';
+        }
+
         $toml = <<<TOML
 name = "{$name}"
 description = "{$description}"
@@ -438,6 +502,8 @@ TOML;
 
     private function escapeTomlString(string $value): string
     {
-        return str_replace(['\\', '"', "\n", "\r"], ['\\\\', '\\"', '\\n', ''], $value);
+        $escaped = str_replace(['\\', '"', "\n", "\r", "\t"], ['\\\\', '\\"', '\\n', '', '\\t'], $value);
+
+        return preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', '', $escaped) ?? $escaped;
     }
 }

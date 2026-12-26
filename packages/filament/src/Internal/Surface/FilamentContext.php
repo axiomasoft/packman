@@ -24,6 +24,7 @@ use Packman\Filament\Exceptions\Binding\InvalidBindingStateException;
 use Packman\Filament\Internal\Reflection\ClassTraits;
 use Packman\Filament\PackmanFilamentPlugin;
 use ReflectionProperty;
+use Throwable;
 use UnitEnum;
 
 /**
@@ -223,25 +224,39 @@ final readonly class FilamentContext
     }
 
     /**
+     * @return class-string<FilamentResource>|null
+     */
+    public static function ownerResourceOf(string $pageClass): ?string
+    {
+        $resource = is_a($pageClass, ResourcePage::class, true) ? $pageClass::getResource() : null;
+
+        return is_string($resource) && is_subclass_of($resource, FilamentResource::class)
+            ? $resource
+            : null;
+    }
+
+    /**
      * @return array{class-string<FilamentResource>, Model}|null
      */
     public static function ownerOf(mixed $component): ?array
     {
-        if ($component instanceof RelationManager) {
-            $page = $component->getPageClass();
-            $record = $component->getOwnerRecord();
-        } elseif ($component instanceof ManageRelatedRecords) {
-            $page = $component::class;
-            $record = $component->getRecord();
-        } else {
+        try {
+            if ($component instanceof RelationManager) {
+                $page = $component->getPageClass();
+                $record = $component->getOwnerRecord();
+            } elseif ($component instanceof ManageRelatedRecords) {
+                $page = $component::class;
+                $record = $component->getRecord();
+            } else {
+                return null;
+            }
+        } catch (Throwable) {
             return null;
         }
 
-        $resource = is_a($page, ResourcePage::class, true) ? $page::getResource() : null;
+        $resource = self::ownerResourceOf($page);
 
-        return is_string($resource) && is_subclass_of($resource, FilamentResource::class)
-            ? [$resource, $record]
-            : null;
+        return $resource !== null ? [$resource, $record] : null;
     }
 
     /**

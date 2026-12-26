@@ -16,7 +16,11 @@ final class NoSetWithoutLocalRule extends AbstractDatabaseCallRule
 {
     protected function isViolation(string $sql): bool
     {
-        return array_any($this->statements($sql), fn (string $statement): bool => preg_match('/^set\s+(?!local\b)/i', $statement) === 1);
+        return array_any(
+            $this->statements($sql),
+            static fn (string $statement): bool => preg_match('/^set\s+(?!local\b)/i', $statement) === 1
+                || preg_match('/\b(?:pg_catalog\.)?set_config\s*\([^,]+,[^,]+,\s*(?:false|\'(?:false|f|off|0)\'|0)\s*\)/i', $statement) === 1,
+        );
     }
 
     protected function message(): string

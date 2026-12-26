@@ -17,13 +17,20 @@ use ReflectionProperty;
  * Encodable objects store all instance properties via promoted constructor parameters.
  */
 #[Internal]
-final class DefinitionsCodec
+final readonly class DefinitionsCodec
 {
     private const string OBJECT = '@c';
 
     private const string ENUM = '@e';
 
     private const string ARRAY = '@a';
+
+    /**
+     * @param  list<string>|null  $allowedNamespaces
+     */
+    public function __construct(
+        private ?array $allowedNamespaces = null,
+    ) {}
 
     public function encode(mixed $value, string $path = 'definitions'): mixed
     {
@@ -96,8 +103,32 @@ final class DefinitionsCodec
             throw new LogicException('Invalid cached object envelope.');
         }
 
+        if (is_a($class, SecretRef::class, true) || is_a($class, Closure::class, true)) {
+            throw new LogicException("Refusing to decode disallowed class {$class}.");
+        }
+
+        if ($this->allowedNamespaces !== null && ! array_any($this->allowedNamespaces, static fn (string $prefix): bool => str_starts_with($class, $prefix))) {
+            throw new LogicException("Refusing to decode class outside allowed namespaces: {$class}.");
+        }
+
+        $reflection = new ReflectionClass($class);
+
+        if (! $reflection->isUserDefined() || ! $reflection->isInstantiable() || $reflection->isEnum()) {
+            throw new LogicException("Refusing to decode non-instantiable or internal class {$class}.");
+        }
+
+        $promoted = $this->promoted($class, 'definitions');
+
         /** @var array<string, mixed> $decodedArgs */
-        $decodedArgs = array_map($this->decode(...), $encodedArgs);
+        $decodedArgs = [];
+
+        foreach ($encodedArgs as $argName => $argValue) {
+            if (! is_string($argName) || ! array_key_exists($argName, $promoted)) {
+                throw new LogicException("Unexpected constructor argument for cached class {$class}.");
+            }
+
+            $decodedArgs[$argName] = $this->decode($argValue);
+        }
 
         return new $class(...$decodedArgs);
     }

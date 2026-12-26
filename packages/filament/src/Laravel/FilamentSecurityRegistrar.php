@@ -135,11 +135,19 @@ final class FilamentSecurityRegistrar implements PackageRegistrar
         $middlewareClass = $app->make(Router::class)->getMiddleware()[self::PANEL_MIDDLEWARE] ?? null;
 
         if (is_string($middlewareClass)) {
-            $livewire->addPersistentMiddleware($middlewareClass);
+            $normalized = explode(':', $middlewareClass, 2)[0];
+
+            if ($normalized !== '') {
+                $livewire->addPersistentMiddleware($normalized);
+            }
         }
 
         foreach ($app->make(FilamentOptions::class)->persistentMiddleware as $middleware) {
-            $livewire->addPersistentMiddleware($middleware);
+            $normalized = explode(':', $middleware, 2)[0];
+
+            if ($normalized !== '') {
+                $livewire->addPersistentMiddleware($normalized);
+            }
         }
     }
 }

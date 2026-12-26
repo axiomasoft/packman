@@ -58,6 +58,11 @@ it('rejects malformed FilamentOptions configuration shapes', function (array $ba
     'empty guard_panel' => [['guard_panel' => '']],
     'non snake ability' => [['abilities' => ['viewAny']]],
     'non array resources' => [['resources' => 'all']],
+    'string enforce' => [['enforce' => 'false']],
+    'int enforce' => [['enforce' => 1]],
+    'string resource toggle' => [['resources' => ['activity' => 'false']]],
+    'int resource toggle' => [['resources' => ['activity' => 0]]],
+    'string refuse_unverifiable_downloads' => [['refuse_unverifiable_downloads' => 'false']],
 ]);
 
 it('exposes FilamentErrorCode and FilamentProblemDefinitions with filament prefix', function (): void {

@@ -20,10 +20,12 @@ use PhpParser\Node\Expr\Cast\Bool_ as BoolCast;
 use PhpParser\Node\Expr\Cast\Double as FloatCast;
 use PhpParser\Node\Expr\Cast\Int_ as IntCast;
 use PhpParser\Node\Expr\Cast\String_ as StringCast;
+use PhpParser\Node\Expr\Closure;
 use PhpParser\Node\Expr\ConstFetch;
 use PhpParser\Node\Expr\FuncCall;
 use PhpParser\Node\Expr\UnaryMinus;
 use PhpParser\Node\Expr\UnaryPlus;
+use PhpParser\Node\Identifier;
 use PhpParser\Node\Name;
 use PhpParser\Node\Scalar\Float_;
 use PhpParser\Node\Scalar\Int_;
@@ -493,6 +495,18 @@ final class ConfigSchemaGenerator
                     'type' => ['string', 'integer', 'number', 'boolean', 'null'],
                     'default' => null,
                 ];
+            }
+        }
+
+        if ($expr instanceof FuncCall && $expr->name instanceof Closure && $expr->name->returnType instanceof Identifier) {
+            if (strtolower($expr->name->returnType->toString()) === 'bool') {
+                $inner = isset($expr->args[0]) && $expr->args[0] instanceof Arg
+                    ? $this->exprToSchema($expr->args[0]->value)
+                    : [];
+
+                return array_key_exists('default', $inner) && is_bool($inner['default'])
+                    ? ['type' => 'boolean', 'default' => $inner['default']]
+                    : ['type' => 'boolean'];
             }
         }
 

@@ -267,3 +267,26 @@ it('acquires the scope lock before locking or mutating view rows across save, se
     $repository->delete($context, $second->id);
     $assertScopeBeforeViewWrite($connection->getQueryLog());
 });
+
+it('rejects malformed or oversized kind and localizedName inputs when saving views', function (string $kind, array $localizedName): void {
+    $repository = new SqlSavedViewRepository(
+        svSchemaProvider(),
+        svAllowPolicy(),
+        new ViewConfigValidator,
+        PanelsOptions::fromArray([]),
+        resolve('db'),
+        new SystemClock,
+    );
+    $context = new ViewContext(new ScopeRef('account'), 'user', 'actor');
+    $scope = new ViewScope('lab.sample', null, null, null);
+    $config = JsonDocuments::capture(['version' => 'saved-view/1', 'filters' => null, 'sorts' => [], 'columns' => ['name'], 'groupBy' => null, 'presentation' => []]);
+
+    expect(fn () => $repository->save($context, new SaveViewInput(null, '', $scope, $kind, $localizedName, $config)))
+        ->toThrow(InvalidArgumentException::class);
+})->with([
+    'invalid kind chars' => ['TABLE;DROP', ['en' => 'Ok']],
+    'oversized kind' => [str_repeat('a', 65), ['en' => 'Ok']],
+    'list localizedName' => ['table', ['English']],
+    'blank localizedName value' => ['table', ['en' => '   ']],
+    'oversized localizedName' => ['table', ['en' => str_repeat('x', 4_100)]],
+]);

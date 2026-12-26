@@ -12,6 +12,14 @@ use Packman\Panels\SavedViews\Data\ViewSchema;
 #[Internal]
 final class ViewConfigValidator
 {
+    private const int MAX_PRESENTATION_KEYS = 50;
+
+    private const int MAX_PRESENTATION_DEPTH = 3;
+
+    private const int MAX_PRESENTATION_KEY_BYTES = 128;
+
+    private const int MAX_PRESENTATION_STRING_BYTES = 4_096;
+
     /**
      * @param  array<string, mixed>  $config
      * @return array{filters: array<string, mixed>, sorts: list<array{field: string, direction: string}>, columns: list<string>, groupBy: string|null}
@@ -20,6 +28,10 @@ final class ViewConfigValidator
     {
         if (($config['version'] ?? null) !== 'saved-view/1' || array_diff(array_keys($config), ['version', 'filters', 'sorts', 'columns', 'groupBy', 'presentation']) !== []) {
             throw new InvalidArgumentException('Unsupported saved-view configuration.');
+        }
+
+        if (array_key_exists('presentation', $config)) {
+            $this->validatePresentation($config['presentation']);
         }
 
         $fields = [];
@@ -77,6 +89,55 @@ final class ViewConfigValidator
         return ['filters' => $filters, 'sorts' => $validatedSorts, 'columns' => $validatedColumns, 'groupBy' => $groupBy];
     }
 
+    private function validatePresentation(mixed $presentation, int $depth = 1): void
+    {
+        if (! is_array($presentation) || $depth > self::MAX_PRESENTATION_DEPTH || count($presentation) > self::MAX_PRESENTATION_KEYS) {
+            throw new InvalidArgumentException('Invalid view presentation.');
+        }
+
+        if ($depth === 1 && $presentation !== [] && array_is_list($presentation)) {
+            throw new InvalidArgumentException('Invalid view presentation.');
+        }
+
+        foreach ($presentation as $key => $value) {
+            if ($depth === 1 && (! is_string($key) || $key === '' || strlen($key) > self::MAX_PRESENTATION_KEY_BYTES)) {
+                throw new InvalidArgumentException('Invalid view presentation.');
+            }
+
+            if (is_string($key) && strlen($key) > self::MAX_PRESENTATION_KEY_BYTES) {
+                throw new InvalidArgumentException('Invalid view presentation.');
+            }
+
+            if ($value === null || is_bool($value) || is_int($value)) {
+                continue;
+            }
+
+            if (is_float($value)) {
+                if (! is_finite($value)) {
+                    throw new InvalidArgumentException('Invalid view presentation.');
+                }
+
+                continue;
+            }
+
+            if (is_string($value)) {
+                if (strlen($value) > self::MAX_PRESENTATION_STRING_BYTES) {
+                    throw new InvalidArgumentException('Invalid view presentation.');
+                }
+
+                continue;
+            }
+
+            if (is_array($value)) {
+                $this->validatePresentation($value, $depth + 1);
+
+                continue;
+            }
+
+            throw new InvalidArgumentException('Invalid view presentation.');
+        }
+    }
+
     /**
      * @param  array<string, ViewField>  $fields
      *
@@ -88,7 +149,15 @@ final class ViewConfigValidator
         $direction = is_array($sort) ? ($sort['direction'] ?? null) : null;
         $field = is_string($fieldKey) ? ($fields[$fieldKey] ?? null) : null;
 
-        if (! is_array($sort) || ! is_string($fieldKey) || $field === null || ! $field->visible || ! $field->sortable || ! in_array($direction, ['asc', 'desc'], true)) {
+        if (
+            ! is_array($sort)
+            || array_diff(array_keys($sort), ['field', 'direction']) !== []
+            || ! is_string($fieldKey)
+            || $field === null
+            || ! $field->visible
+            || ! $field->sortable
+            || ! in_array($direction, ['asc', 'desc'], true)
+        ) {
             throw new InvalidArgumentException('View sort is not permitted.');
         }
     }
@@ -106,7 +175,7 @@ final class ViewConfigValidator
         }
 
         if (isset($node['args'])) {
-            if (array_diff(array_keys($node), ['op', 'args']) !== [] || ! in_array($node['op'] ?? null, ['and', 'or'], true) || ! is_array($node['args'])) {
+            if (array_diff(array_keys($node), ['op', 'args']) !== [] || ! in_array($node['op'] ?? null, ['and', 'or'], true) || ! is_array($node['args']) || ! array_is_list($node['args'])) {
                 throw new InvalidArgumentException('Invalid view filter group.');
             }
 
@@ -131,10 +200,19 @@ final class ViewConfigValidator
         if ($node['op'] === 'in') {
             $values = $node['value'] ?? null;
 
-            if (! is_array($values) || ! array_is_list($values) || count($values) > 100 || array_any($values, static fn (mixed $item): bool => ! is_scalar($item))) {
+            if (
+                ! is_array($values)
+                || ! array_is_list($values)
+                || count($values) > 100
+                || array_any($values, static fn (mixed $item): bool => ! is_scalar($item) || (is_float($item) && ! is_finite($item)))
+            ) {
                 throw new InvalidArgumentException('View filter list is invalid.');
             }
-        } elseif ($node['op'] !== 'is_null' && (! array_key_exists('value', $node) || ! is_scalar($node['value']))) {
+        } elseif ($node['op'] === 'is_null') {
+            if (array_key_exists('value', $node) && $node['value'] !== null) {
+                throw new InvalidArgumentException('View filter is not permitted.');
+            }
+        } elseif (! array_key_exists('value', $node) || ! is_scalar($node['value']) || (is_float($node['value']) && ! is_finite($node['value']))) {
             throw new InvalidArgumentException('View filter is not permitted.');
         }
     }

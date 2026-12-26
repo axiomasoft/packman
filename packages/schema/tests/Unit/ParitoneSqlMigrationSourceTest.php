@@ -77,6 +77,9 @@ final class ParitoneSqlMigrationSourceTest extends TestCase
             "CREATE TABLE __SCHEMA__.pmn_x (id INT);\n",
         ];
         yield 'empty sql file' => [[], 'SQL migration file is empty: 001_init.sql', "   \n"];
+        yield 'reserved pg_catalog schema_namespace' => [['schema_namespace' => 'pg_catalog'], 'reserved PostgreSQL system schema'];
+        yield 'reserved pg_temp schema_namespace' => [['schema_namespace' => 'pg_temp_1'], 'reserved PostgreSQL system schema'];
+        yield 'reserved information_schema schema_namespace' => [['schema_namespace' => 'information_schema'], 'reserved PostgreSQL system schema'];
     }
 
     public function test_rejects_modified_sql_file_by_sha256_mismatch_on_load(): void
@@ -106,6 +109,28 @@ final class ParitoneSqlMigrationSourceTest extends TestCase
             static fn () => $source->apply(new PDO('sqlite::memory:')),
             'PostgreSQL 19+',
         );
+    }
+
+    public function test_rejects_symlinked_sql_migration_files(): void
+    {
+        $outside = sys_get_temp_dir().'/packman_outside_'.bin2hex(random_bytes(6)).'.sql';
+        $sql = "CREATE TABLE __SCHEMA__.pmn_escape (id TEXT PRIMARY KEY);\n";
+        file_put_contents($outside, $sql);
+
+        try {
+            $dir = $this->writeFixture(
+                $this->baseManifest('public', [['version' => 1, 'file' => '001_escape.sql', 'sha256' => hash('sha256', $sql)]]),
+                [],
+            );
+            symlink($outside, $dir.'/pg19/001_escape.sql');
+
+            $this->assertRejected(
+                static fn () => ParitoneSqlMigrationSource::fromManifest($dir.'/manifest.json'),
+                'must not be a symlink',
+            );
+        } finally {
+            @unlink($outside);
+        }
     }
 
     /** @param callable(): mixed $callback */

@@ -13,11 +13,20 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE_URL = "https://github.com/axiomasoft/packman.git"
 
 
+PACKAGE_NAME_RE = re.compile(r"^[a-z0-9](?:[_.-]?[a-z0-9]+)*/[a-z0-9](?:(?:[_.]|-{1,2})?[a-z0-9]+)*$")
+PREFIX_RE = re.compile(r"^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$")
+
+
 def prefixed_path(prefix: str, path: str) -> str:
     """Keep Composer paths relative to the downloaded monorepo, including globs."""
+    if not isinstance(path, str) or "\x00" in path or "\\" in path:
+        raise ValueError(f"package path contains invalid characters: {path!r}")
     leading_slash = path.startswith("/")
-    relative = path.removeprefix("/").removeprefix("./")
-    if ".." in PurePosixPath(relative).parts:
+    relative = path.removeprefix("/")
+    while relative.startswith("./"):
+        relative = relative[2:]
+    parts = PurePosixPath(relative).parts
+    if ".." in parts or (parts and ":" in parts[0]):
         raise ValueError(f"package path must stay inside its package: {path}")
     return ("/" if leading_slash else "") + prefix + "/" + relative
 
@@ -65,13 +74,22 @@ def repository(root: Path, version: str, tag: str) -> dict:
         raise ValueError("version must be a stable three-component SemVer")
     if tag != "v" + version:
         raise ValueError("release tag must use the repository convention: v" + version)
+    resolved_root = root.resolve()
     split = json.loads((root / "split.json").read_text(encoding="utf-8"))
     packages = {}
     manifests = {}
     for prefix, target in sorted(split.items()):
-        manifest = json.loads((root / prefix / "composer.json").read_text(encoding="utf-8"))
+        if not isinstance(prefix, str) or PREFIX_RE.fullmatch(prefix) is None or ".." in PurePosixPath(prefix).parts:
+            raise ValueError(f"invalid split prefix: {prefix!r}")
+        package_dir = root / prefix
+        if package_dir.is_symlink() or not package_dir.resolve().is_relative_to(resolved_root):
+            raise ValueError(f"split prefix escapes repository root: {prefix}")
+        manifest_path = package_dir / "composer.json"
+        if manifest_path.is_symlink() or not manifest_path.resolve().is_relative_to(resolved_root):
+            raise ValueError(f"package manifest must not be a symlink: {prefix}/composer.json")
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         name = manifest["name"]
-        if name != target["name"] or name in manifests:
+        if not isinstance(name, str) or PACKAGE_NAME_RE.fullmatch(name) is None or name != target["name"] or name in manifests:
             raise ValueError(f"inconsistent or repeated split package: {name}")
         manifests[name] = manifest
         packages[name] = {version: release_package(manifest, prefix, version, tag)}

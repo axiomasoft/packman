@@ -12,7 +12,21 @@ return [
     |
     */
     'unsafe' => [
-        'allow_in_production' => (bool) env('PACKMAN_ALLOW_UNSAFE', false),
+        'allow_in_production' => (static function (mixed $raw): bool {
+            if (is_bool($raw)) {
+                return $raw;
+            }
+
+            if (is_int($raw)) {
+                return $raw === 1;
+            }
+
+            if (! is_string($raw)) {
+                return false;
+            }
+
+            return in_array(strtolower(trim($raw)), ['true', '1'], true);
+        })(env('PACKMAN_ALLOW_UNSAFE', false)),
     ],
 
     /*

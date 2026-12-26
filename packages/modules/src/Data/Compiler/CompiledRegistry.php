@@ -78,10 +78,13 @@ final readonly class CompiledRegistry
         public array $extensions = [],
         public array $replacements = [],
     ) {
+        $slices = $this->projectSlices();
         $this->schemaVersion = self::SCHEMA;
-        $this->fingerprint = $fingerprint !== '' ? $fingerprint : self::hashCanonical(compiler: $compiler, modules: $modules, extensions: $extensions, replacements: $replacements);
+        $this->fingerprint = $fingerprint !== ''
+            ? $fingerprint
+            : self::hashArtifact(slices: $slices, compiler: $compiler, modules: $modules, extensions: $extensions, replacements: $replacements);
         $this->snapshot = [
-            ...$this->projectSlices(),
+            ...$slices,
             'schema' => $this->schemaVersion,
             'fingerprint' => $this->fingerprint,
             'compiler' => $compiler,
@@ -160,7 +163,25 @@ final readonly class CompiledRegistry
         self::assertPayload($data);
         assert(is_string($data['fingerprint']));
 
-        $expected = self::hashCanonical(compiler: $data['compiler'] ?? [], modules: $data['modules'] ?? [], extensions: $data['extensions'] ?? [], replacements: $data['replacements'] ?? []);
+        $expected = self::hashArtifact(
+            slices: [
+                'entities' => $data['entities'] ?? [],
+                'entityFields' => $data['entityFields'] ?? [],
+                'permissions' => $data['permissions'] ?? [],
+                'api' => $data['api'] ?? [],
+                'filament' => $data['filament'] ?? [],
+                'menu' => $data['menu'] ?? [],
+                'routes' => $data['routes'] ?? [],
+                'workflow' => $data['workflow'] ?? [],
+                'settings' => $data['settings'] ?? [],
+                'featureFlags' => $data['featureFlags'] ?? [],
+                'listeners' => $data['listeners'] ?? [],
+            ],
+            compiler: $data['compiler'] ?? [],
+            modules: $data['modules'] ?? [],
+            extensions: $data['extensions'] ?? [],
+            replacements: $data['replacements'] ?? [],
+        );
 
         if (! hash_equals($expected, $data['fingerprint'])) {
             throw CompilationException::corruptArtifact('fingerprint mismatch');
@@ -311,6 +332,27 @@ final readonly class CompiledRegistry
             'modules' => $modules,
             'extensions' => $extensions,
             'replacements' => $replacements,
+        ]);
+
+        return hash('sha256', self::SCHEMA."\0".json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+    }
+
+    /**
+     * @param  array<string, mixed>  $slices
+     * @param  array<string, mixed>  $compiler
+     * @param  list<array<string, mixed>>  $modules
+     * @param  list<array<string, mixed>>  $extensions
+     * @param  list<array<string, mixed>>  $replacements
+     */
+    private static function hashArtifact(array $slices, array $compiler, array $modules, array $extensions, array $replacements): string
+    {
+        $payload = self::canonical([
+            'schema' => self::SCHEMA,
+            'compiler' => $compiler,
+            'modules' => $modules,
+            'extensions' => $extensions,
+            'replacements' => $replacements,
+            'slices' => $slices,
         ]);
 
         return hash('sha256', self::SCHEMA."\0".json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));

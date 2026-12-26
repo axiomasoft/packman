@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Packman\Doctor\Internal;
 
 use Packman\Attributes\Internal;
+use Packman\Config\Data\SecretRef;
 use Packman\Doctor\Contracts\DoctorCheck;
 use Packman\Doctor\Contracts\DoctorRegistryContract;
 use Packman\Doctor\Data\CheckResult;
@@ -24,6 +25,20 @@ final readonly class DoctorReportBuilder
     public const int MAX_EVIDENCE_ENTRIES = 20;
 
     public const int MAX_EVIDENCE_LENGTH = 200;
+
+    public const int MAX_SLICE_ENTRIES = 50;
+
+    public const int MAX_SLICE_DEPTH = 4;
+
+    public const int MAX_SLICE_STRING_LENGTH = 500;
+
+    private const string URL_WITH_CREDENTIALS = '/([a-z][a-z0-9+.-]*:\/\/)([^\/\s@]*:[^\/\s@]*@)/i';
+
+    private const string SECRET_KEY = '/(?:^|[_-])(?:secrets?|passwords?|passwds?|passphrases?|tokens?|credentials?|dsn|pems?|api[_-]?keys?|private[_-]?keys?)(?:$|[_-])|(?:secrets?|passwords?|tokens?|keys?)$/i';
+
+    private const string SECRET_ASSIGNMENT = '/\b(password|passwd|passphrase|secret|token|api_?key|access_?key|private_?key|client_?secret|authorization)\b(\s*[=:]\s*)(?:"[^"]*"|\'[^\']*\'|[^\s,;\}\]]+)/i';
+
+    private const string BEARER_TOKEN = '/\b(Bearer\s+)[A-Za-z0-9._~+\/-]+=*/i';
 
     public function __construct(private DoctorRegistryContract $registry) {}
 
@@ -73,7 +88,7 @@ final readonly class DoctorReportBuilder
                 try {
                     [$sliceFindings, $payload] = $healthCheck->slice($context);
                     $bounded = array_map($this->boundedFinding(...), $sliceFindings);
-                    $slices[$code] = $payload;
+                    $slices[$code] = self::sanitizeSlice($payload);
 
                     if ($this->hasConnectionFailure($bounded)) {
                         $connectionFailed = true;
@@ -101,7 +116,7 @@ final readonly class DoctorReportBuilder
                                 slice: $code,
                             ),
                         ],
-                        detail: $exposeMessages ? $exception->getMessage() : null,
+                        detail: $exposeMessages ? self::redactText($exception->getMessage()) : null,
                     );
                 }
             }
@@ -155,7 +170,7 @@ final readonly class DoctorReportBuilder
                         remediation: 'run with -v',
                     ),
                 ],
-                detail: $exposeMessages ? $exception->getMessage() : null,
+                detail: $exposeMessages ? self::redactText($exception->getMessage()) : null,
             );
         }
 
@@ -190,15 +205,17 @@ final readonly class DoctorReportBuilder
     {
         $evidence = [];
         foreach (array_slice($finding->evidence, 0, self::MAX_EVIDENCE_ENTRIES, true) as $name => $value) {
-            $evidence[$name] = self::scalar($value);
+            $evidence[$name] = preg_match(self::SECRET_KEY, $name) === 1
+                ? '<redacted>'
+                : self::scalar($value);
         }
 
         return new DoctorFinding(
             status: $finding->status,
             severity: $finding->severity,
             code: $finding->code,
-            message: $finding->message,
-            remediation: $finding->remediation,
+            message: self::redactText($finding->message),
+            remediation: self::redactText($finding->remediation),
             evidence: $evidence,
             slice: $finding->slice,
         );
@@ -206,7 +223,13 @@ final readonly class DoctorReportBuilder
 
     private static function scalar(mixed $value): string|int|float|bool|null
     {
+        if ($value instanceof SecretRef) {
+            return '<redacted>';
+        }
+
         if (is_string($value)) {
+            $value = self::redactText($value);
+
             return mb_strlen($value) > self::MAX_EVIDENCE_LENGTH
                 ? mb_substr($value, 0, self::MAX_EVIDENCE_LENGTH - 1).'…'
                 : $value;
@@ -217,6 +240,83 @@ final readonly class DoctorReportBuilder
         }
 
         return is_scalar($value) || $value === null ? $value : get_debug_type($value);
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     * @return array<string, mixed>
+     */
+    private static function sanitizeSlice(array $payload): array
+    {
+        $sanitized = [];
+
+        foreach (array_slice($payload, 0, self::MAX_SLICE_ENTRIES, true) as $key => $value) {
+            if (preg_match(self::SECRET_KEY, $key) === 1 && $value !== null && $value !== '') {
+                $sanitized[$key] = '<redacted>';
+
+                continue;
+            }
+
+            $sanitized[$key] = self::sanitizeSliceValue($value, 0);
+        }
+
+        return $sanitized;
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $payload
+     * @return array<array-key, mixed>
+     */
+    private static function sanitizeSliceArray(array $payload, int $depth): array
+    {
+        $sanitized = [];
+
+        foreach (array_slice($payload, 0, self::MAX_SLICE_ENTRIES, true) as $key => $value) {
+            if (is_string($key) && preg_match(self::SECRET_KEY, $key) === 1 && $value !== null && $value !== '') {
+                $sanitized[$key] = '<redacted>';
+
+                continue;
+            }
+
+            $sanitized[$key] = self::sanitizeSliceValue($value, $depth);
+        }
+
+        return $sanitized;
+    }
+
+    private static function sanitizeSliceValue(mixed $value, int $depth): mixed
+    {
+        if ($value instanceof SecretRef) {
+            return '<redacted>';
+        }
+
+        if (is_array($value)) {
+            return $depth >= self::MAX_SLICE_DEPTH
+                ? '[truncated]'
+                : self::sanitizeSliceArray($value, $depth + 1);
+        }
+
+        if (is_string($value)) {
+            $redacted = self::redactText($value);
+
+            return mb_strlen($redacted) > self::MAX_SLICE_STRING_LENGTH
+                ? mb_substr($redacted, 0, self::MAX_SLICE_STRING_LENGTH - 1).'…'
+                : $redacted;
+        }
+
+        if (is_float($value) && ! is_finite($value)) {
+            return 'non-finite-float';
+        }
+
+        return is_scalar($value) || $value === null ? $value : get_debug_type($value);
+    }
+
+    private static function redactText(string $text): string
+    {
+        $text = preg_replace(self::URL_WITH_CREDENTIALS, '$1<redacted>@', $text) ?? $text;
+        $text = preg_replace(self::BEARER_TOKEN, '$1<redacted>', $text) ?? $text;
+
+        return preg_replace(self::SECRET_ASSIGNMENT, '$1$2<redacted>', $text) ?? $text;
     }
 
     /** @param non-empty-list<DoctorFinding> $findings */

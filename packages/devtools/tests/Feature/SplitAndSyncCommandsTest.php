@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Packman\DevTools\Console\ApplicationFactory;
 use Packman\DevTools\Gates\Runner\GateRunner;
 use Packman\DevTools\Split\CompatibilityMatrixChecker;
+use Packman\DevTools\Split\MonorepoSplitter;
 use Packman\DevTools\Split\ReleasePreflightChecker;
 use Packman\DevTools\Sync\EcosystemAiSynchronizer;
 use Packman\DevTools\Tests\Support\TempWorkspace;
@@ -183,6 +184,69 @@ it('plans subtree splits cleanly via SplitCommand, detects path repository leaks
         ]);
         expect($tester->execute(['--root' => $ws->root, '--dry-run' => true]))->toBe(1);
     } finally {
+        $ws->cleanup();
+    }
+});
+
+it('rejects traversal, option-injection, symlinked split dirs, and unsafe branches in MonorepoSplitter', function (): void {
+    $ws = new TempWorkspace('packman-split-sec-');
+    $outside = sys_get_temp_dir().'/packman-split-out-'.bin2hex(random_bytes(4));
+    mkdir($outside, 0755, true);
+
+    try {
+        mkdir($ws->path('packages'), 0755, true);
+        symlink($outside, $ws->path('packages/linked'));
+        $ws->writeJson('split.json', [
+            'default_branch' => 'main',
+            'packages' => [
+                ['name' => 'acme/escape', 'path' => '../escape', 'repository' => 'git@github.com:acme/escape.git'],
+                ['name' => 'acme/opt', 'path' => '--upload-pack=evil', 'repository' => 'git@github.com:acme/opt.git'],
+                ['name' => 'acme/linked', 'path' => 'packages/linked', 'repository' => 'git@github.com:acme/linked.git'],
+                ['name' => 'acme/badbranch', 'path' => 'packages/ok', 'repository' => 'git@github.com:acme/ok.git', 'branch' => '--exec'],
+            ],
+        ]);
+        mkdir($ws->path('packages/ok'), 0755, true);
+
+        $splitter = new MonorepoSplitter;
+        $report = $splitter->split($ws->root, dryRun: true);
+
+        expect($report['ok'])->toBeFalse()
+            ->and($report['targets'])->toBe([])
+            ->and($report['diagnostics'])->toHaveCount(4);
+    } finally {
+        @unlink($ws->path('packages/linked'));
+        @rmdir($outside);
+        $ws->cleanup();
+    }
+});
+
+it('refuses symlinked output targets and escapes trailing TOML quotes and control chars in EcosystemAiSynchronizer', function (): void {
+    $ws = new TempWorkspace('packman-aisync-sec-');
+    $outside = sys_get_temp_dir().'/packman-ai-out-'.bin2hex(random_bytes(4)).'.md';
+    file_put_contents($outside, 'keep');
+
+    try {
+        $ws->writeJson('ai/manifest.json', [
+            'name' => "pack\x07name",
+            'version' => '1.0.0',
+            'preserve' => ['../outside.md'],
+        ]);
+        $ws->write('ai/agents/reviewer.md', "---\nname: \"rev\x00\"\ndescription: \"desc\tline\"\n---\nEnds with quote\"");
+        mkdir($ws->path('.claude/agents'), 0755, true);
+        symlink($outside, $ws->path('.claude/agents/reviewer.md'));
+
+        $report = (new EcosystemAiSynchronizer)->sync($ws->root, dryRun: false);
+        $toml = (string) file_get_contents($ws->path('.codex/agents/reviewer.toml'));
+
+        expect($report['ok'])->toBeFalse()
+            ->and($report['preserved'])->toBe([])
+            ->and((string) file_get_contents($outside))->toBe('keep')
+            ->and($toml)->toContain('name = "rev"')
+            ->and($toml)->toContain('description = "desc\\tline"')
+            ->and($toml)->toContain('Ends with quote\\"');
+    } finally {
+        @unlink($ws->path('.claude/agents/reviewer.md'));
+        @unlink($outside);
         $ws->cleanup();
     }
 });

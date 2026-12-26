@@ -52,7 +52,7 @@ final readonly class ModuleSchemaPurger
             assert(is_string($claim->reference));
             match ($claim->record_type) {
                 'table' => $this->dropOwnedTable(module: $module, table: $claim->reference, ownedTables: $ownedTables, droppedTables: $droppedTables),
-                'column' => $this->dropOwnedColumn($claim->reference),
+                'column' => $this->dropOwnedColumn(module: $module, reference: $claim->reference),
                 'index' => $this->dropOwnedIndex(module: $module, index: $claim->reference),
                 // role/permission/menu/setting/seed/blueprint/feature_flag/other
                 // are logical claims with no core-owned schema sink: their teardown is
@@ -71,90 +71,182 @@ final readonly class ModuleSchemaPurger
      */
     private function dropOwnedTable(string $module, string $table, array $ownedTables, array &$droppedTables): void
     {
-        $relation = $this->db()->selectOne(
-            'select current_schema() as schema_name, c.relkind::text as kind from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relname = ? and n.nspname = current_schema()',
-            [$table],
-        );
+        OwnedSchemaGuard::assertValidClaim('table', $table);
 
-        if ($relation instanceof stdClass && $relation->kind === 'p') {
-            assert(is_string($relation->schema_name));
-            $this->db()->statement(sprintf(
-                'LOCK TABLE %s.%s IN ACCESS EXCLUSIVE MODE',
-                $this->quoteIdentifier($relation->schema_name),
-                $this->quoteIdentifier($table),
+        if ($this->isClaimedByAnotherModule($module, 'table', $table)) {
+            throw new LogicException(sprintf(
+                'Cannot purge module [%s]: table [%s] is also claimed by another module.',
+                $module,
+                $table,
             ));
+        }
 
-            foreach ($this->partitionDescendants($table, 'p') as $descendant) {
-                if (
-                    $descendant['schema_name'] !== $descendant['current_schema']
-                    || ! isset($ownedTables[$descendant['name']])
-                    || $this->isClaimedByAnotherModule($module, 'table', $descendant['name'])
-                ) {
-                    throw new LogicException(sprintf(
-                        'Cannot purge module [%s]: partitioned table [%s] has unowned partition [%s.%s].',
-                        $module,
-                        $table,
-                        $descendant['schema_name'],
-                        $descendant['name'],
-                    ));
+        if ($this->db()->getDriverName() === 'pgsql') {
+            $relation = $this->db()->selectOne(
+                'select current_schema() as schema_name, c.relkind::text as kind from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relname = ? and n.nspname = current_schema()',
+                [$table],
+            );
+
+            if ($relation instanceof stdClass && $relation->kind === 'p') {
+                assert(is_string($relation->schema_name));
+                $this->db()->statement(sprintf(
+                    'LOCK TABLE %s.%s IN ACCESS EXCLUSIVE MODE',
+                    $this->quoteIdentifier($relation->schema_name),
+                    $this->quoteIdentifier($table),
+                ));
+
+                foreach ($this->partitionDescendants($table, 'p') as $descendant) {
+                    if (
+                        $descendant['schema_name'] !== $descendant['current_schema']
+                        || ! isset($ownedTables[$descendant['name']])
+                        || $this->isClaimedByAnotherModule($module, 'table', $descendant['name'])
+                    ) {
+                        throw new LogicException(sprintf(
+                            'Cannot purge module [%s]: partitioned table [%s] has unowned partition [%s.%s].',
+                            $module,
+                            $table,
+                            $descendant['schema_name'],
+                            $descendant['name'],
+                        ));
+                    }
                 }
             }
+
+            $schema = $this->currentSchema();
+            $this->db()->statement(sprintf(
+                'DROP TABLE IF EXISTS %s.%s',
+                $this->quoteIdentifier($schema),
+                $this->quoteIdentifier($table),
+            ));
+            $droppedTables[] = $table;
+
+            return;
         }
 
         $this->db()->getSchemaBuilder()->dropIfExists($table);
         $droppedTables[] = $table;
     }
 
-    private function dropOwnedColumn(string $reference): void
+    private function dropOwnedColumn(string $module, string $reference): void
     {
-        [$table, $column] = array_pad(explode('.', $reference, 2), 2, null);
+        OwnedSchemaGuard::assertValidClaim('column', $reference);
 
-        if ($table === null || $column === null) {
+        if ($this->isClaimedByAnotherModule($module, 'column', $reference)) {
+            throw new LogicException(sprintf(
+                'Cannot purge module [%s]: column [%s] is also claimed by another module.',
+                $module,
+                $reference,
+            ));
+        }
+
+        [$table, $column] = explode('.', $reference, 2);
+
+        if ($this->db()->getDriverName() === 'pgsql') {
+            $schema = $this->currentSchema();
+            $this->db()->statement(sprintf(
+                'ALTER TABLE %s.%s DROP COLUMN IF EXISTS %s',
+                $this->quoteIdentifier($schema),
+                $this->quoteIdentifier($table),
+                $this->quoteIdentifier($column),
+            ));
+
             return;
         }
 
-        $this->db()->statement(sprintf('ALTER TABLE %s DROP COLUMN IF EXISTS %s', $this->quoteIdentifier($table), $this->quoteIdentifier($column)));
+        if ($this->db()->getSchemaBuilder()->hasColumn($table, $column)) {
+            $this->db()->statement(sprintf(
+                'ALTER TABLE %s DROP COLUMN %s',
+                $this->quoteIdentifier($table),
+                $this->quoteIdentifier($column),
+            ));
+        }
     }
 
     private function dropOwnedIndex(string $module, string $index): void
     {
-        $relation = $this->db()->selectOne(
-            'select i.relkind::text as kind, tn.nspname as table_schema, t.relname as table_name
-            from pg_class i
-            join pg_index ix on ix.indexrelid = i.oid
-            join pg_class t on t.oid = ix.indrelid
-            join pg_namespace tn on tn.oid = t.relnamespace
-            join pg_namespace n on n.oid = i.relnamespace
-            where i.relname = ?
-              and n.nspname = current_schema()',
-            [$index],
-        );
+        OwnedSchemaGuard::assertValidClaim('index', $index);
 
-        if ($relation instanceof stdClass && $relation->kind === 'I') {
-            assert(is_string($relation->table_schema) && is_string($relation->table_name));
-            $this->db()->statement(sprintf(
-                'LOCK TABLE %s.%s IN ACCESS EXCLUSIVE MODE',
-                $this->quoteIdentifier($relation->table_schema),
-                $this->quoteIdentifier($relation->table_name),
+        if ($this->isClaimedByAnotherModule($module, 'index', $index)) {
+            throw new LogicException(sprintf(
+                'Cannot purge module [%s]: index [%s] is also claimed by another module.',
+                $module,
+                $index,
             ));
+        }
 
-            foreach ($this->partitionDescendants($index, 'I') as $descendant) {
-                if (
-                    $descendant['schema_name'] !== $descendant['current_schema']
-                    || $this->isClaimedByAnotherModule($module, 'index', $descendant['name'])
-                ) {
+        if ($this->db()->getDriverName() === 'pgsql') {
+            $relation = $this->db()->selectOne(
+                'select i.relkind::text as kind, tn.nspname as table_schema, t.relname as table_name
+                from pg_class i
+                join pg_index ix on ix.indexrelid = i.oid
+                join pg_class t on t.oid = ix.indrelid
+                join pg_namespace tn on tn.oid = t.relnamespace
+                join pg_namespace n on n.oid = i.relnamespace
+                where i.relname = ?
+                  and n.nspname = current_schema()',
+                [$index],
+            );
+
+            if ($relation instanceof stdClass) {
+                assert(is_string($relation->table_schema) && is_string($relation->table_name));
+
+                if (OwnedSchemaGuard::isSystemTable($relation->table_name)) {
                     throw new LogicException(sprintf(
-                        'Cannot purge module [%s]: partitioned index [%s] has unowned partition index [%s.%s].',
+                        'Cannot purge module [%s]: index [%s] belongs to reserved system table [%s].',
                         $module,
                         $index,
-                        $descendant['schema_name'],
-                        $descendant['name'],
+                        $relation->table_name,
                     ));
                 }
+
+                if ($relation->kind === 'I') {
+                    $this->db()->statement(sprintf(
+                        'LOCK TABLE %s.%s IN ACCESS EXCLUSIVE MODE',
+                        $this->quoteIdentifier($relation->table_schema),
+                        $this->quoteIdentifier($relation->table_name),
+                    ));
+
+                    foreach ($this->partitionDescendants($index, 'I') as $descendant) {
+                        if (
+                            $descendant['schema_name'] !== $descendant['current_schema']
+                            || $this->isClaimedByAnotherModule($module, 'index', $descendant['name'])
+                        ) {
+                            throw new LogicException(sprintf(
+                                'Cannot purge module [%s]: partitioned index [%s] has unowned partition index [%s.%s].',
+                                $module,
+                                $index,
+                                $descendant['schema_name'],
+                                $descendant['name'],
+                            ));
+                        }
+                    }
+                }
             }
+
+            $schema = $this->currentSchema();
+            $this->db()->statement(sprintf(
+                'DROP INDEX IF EXISTS %s.%s',
+                $this->quoteIdentifier($schema),
+                $this->quoteIdentifier($index),
+            ));
+
+            return;
         }
 
         $this->db()->statement(sprintf('DROP INDEX IF EXISTS %s', $this->quoteIdentifier($index)));
+    }
+
+    private function currentSchema(): string
+    {
+        $row = $this->db()->selectOne('select current_schema() as schema_name');
+
+        if (! $row instanceof stdClass || ! is_string($row->schema_name) || $row->schema_name === '') {
+            throw new LogicException('Unable to resolve PostgreSQL current_schema() for module purge.');
+        }
+
+        OwnedSchemaGuard::assertIdentifier($row->schema_name, 'schema');
+
+        return $row->schema_name;
     }
 
     /**

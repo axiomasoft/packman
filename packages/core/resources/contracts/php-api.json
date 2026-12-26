@@ -1507,6 +1507,7 @@
             "abstract": false,
             "extends": [],
             "implements": [
+                "JsonSerializable",
                 "Stringable"
             ],
             "uses": [],
@@ -1526,7 +1527,7 @@
                             "variadic": false,
                             "optional": false,
                             "default": null,
-                            "flags": 4
+                            "flags": 0
                         }
                     ],
                     "return": null,
@@ -1570,6 +1571,16 @@
                     "by_reference": false,
                     "parameters": [],
                     "return": "bool",
+                    "doc": []
+                },
+                "jsonSerialize": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [],
+                    "return": "string",
                     "doc": []
                 },
                 "reveal": {

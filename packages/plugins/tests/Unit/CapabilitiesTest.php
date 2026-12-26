@@ -163,3 +163,27 @@ it('resolves every provider of a many capability and refuses require()', functio
     expect(array_map(static fn (Greeter $g): string => $g->greet(), $capabilities->all(Greeter::class)))->toBe(['hello', 'HELLO'])
         ->and(static fn (): object => $capabilities->require(Greeter::class))->toThrow(MissingExtensionException::class, 'takes many providers');
 });
+
+it('rejects a configured class that does not implement the capability contract before instantiating it', function (): void {
+    $gadget = new class
+    {
+        public static bool $constructed = false;
+
+        public function __construct()
+        {
+            self::$constructed = true;
+        }
+    };
+    $gadgetClass = $gadget::class;
+    $gadgetClass::$constructed = false;
+
+    $capabilities = buildCapabilities(
+        [CapHostOptionalPlugin::class, CapConfigNoDefaultPlugin::class],
+        ['acme' => ['greeter' => $gadgetClass]],
+    );
+
+    expect(static fn (): object => $capabilities->require(Greeter::class))
+        ->toThrow(MissingExtensionException::class);
+
+    expect($gadgetClass::$constructed)->toBeFalse();
+});

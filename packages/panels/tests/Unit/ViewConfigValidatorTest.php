@@ -37,14 +37,51 @@ it('rejects malformed field keys with the configuration error before indexing th
     'numeric child property' => [['filters' => ['op' => 'and', 'args' => [['field' => 'name', 'op' => 'eq', 'value' => 'Ada', 10 => 'extra']]]]],
 ]);
 
-it('preserves supported sort data while validating the field and direction', function (): void {
+it('validates sorts strictly, rejects extra keys, and validates presentation, filter args lists, and is_null values', function (): void {
     $schema = new ViewSchema('neutral/1', 'lab.sample', [
-        new ViewField('name', 'string', ['eq'], true, true, true, true, 'name'),
+        new ViewField('name', 'string', ['eq', 'is_null'], true, true, true, true, 'name'),
     ]);
-    $sort = ['field' => 'name', 'direction' => 'asc', 'label' => 'Display name'];
-    $validated = (new ViewConfigValidator)->validate(['version' => 'saved-view/1', 'sorts' => [$sort]], $schema);
+    $sort = ['field' => 'name', 'direction' => 'asc'];
+    $validated = (new ViewConfigValidator)->validate([
+        'version' => 'saved-view/1',
+        'sorts' => [$sort],
+        'presentation' => ['density' => 'compact', 'widths' => ['name' => 240]],
+        'filters' => ['field' => 'name', 'op' => 'is_null', 'value' => null],
+    ], $schema);
 
     expect($validated['sorts'])->toBe([$sort]);
+
+    // Extra keys in sorts[] must be rejected.
+    expect(fn (): array => (new ViewConfigValidator)->validate([
+        'version' => 'saved-view/1',
+        'sorts' => [['field' => 'name', 'direction' => 'asc', 'label' => 'Display name']],
+    ], $schema))->toThrow(InvalidArgumentException::class, 'sort');
+
+    // Non-list args in filter groups must be rejected.
+    expect(fn (): array => (new ViewConfigValidator)->validate([
+        'version' => 'saved-view/1',
+        'filters' => ['op' => 'and', 'args' => ['a' => ['field' => 'name', 'op' => 'eq', 'value' => 'Ada']]],
+    ], $schema))->toThrow(InvalidArgumentException::class, 'filter group');
+
+    // Non-null value on is_null filter must be rejected.
+    expect(fn (): array => (new ViewConfigValidator)->validate([
+        'version' => 'saved-view/1',
+        'filters' => ['field' => 'name', 'op' => 'is_null', 'value' => 'unexpected'],
+    ], $schema))->toThrow(InvalidArgumentException::class, 'filter');
+
+    // Malformed presentation payloads (non-array, list root, too deep, non-finite float, too many keys) must be rejected.
+    foreach ([
+        'string presentation' => 'compact',
+        'list presentation' => ['a', 'b'],
+        'too deep presentation' => ['a' => ['b' => ['c' => ['d' => 1]]]],
+        'non-finite float' => ['scale' => INF],
+        'too many keys' => array_fill_keys(array_map(static fn (int $i): string => 'k'.$i, range(1, 51)), true),
+    ] as $badPresentation) {
+        expect(fn (): array => (new ViewConfigValidator)->validate([
+            'version' => 'saved-view/1',
+            'presentation' => $badPresentation,
+        ], $schema))->toThrow(InvalidArgumentException::class, 'presentation');
+    }
 
     $hidden = new ViewSchema('neutral/1', 'lab.sample', [
         new ViewField('secret', 'string', ['eq'], false, true, true, true, 'secret'),

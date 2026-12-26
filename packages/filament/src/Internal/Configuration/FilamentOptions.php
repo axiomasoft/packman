@@ -58,7 +58,7 @@ final readonly class FilamentOptions
         }
 
         $guardPanel = self::optionalString($values['guard_panel'] ?? null, 'guard_panel');
-        $enforce = (bool) ($values['enforce'] ?? false);
+        $enforce = self::strictBool($values['enforce'] ?? false, 'enforce');
 
         $rawResources = $values['resources'] ?? [];
 
@@ -73,7 +73,7 @@ final readonly class FilamentOptions
                 throw InvalidBindingStateException::invalidConfiguration('resources keys must be non-empty strings.');
             }
 
-            $resources[$key] = is_bool($enabled) ? $enabled : true;
+            $resources[$key] = self::strictBool($enabled, 'resources.'.$key);
         }
 
         $abilities = self::abilityNames($values['abilities'] ?? self::DEFAULT_ABILITIES);
@@ -86,7 +86,7 @@ final readonly class FilamentOptions
         ];
 
         $persistentMiddleware = self::strings($values['persistent_middleware'] ?? [], 'persistent_middleware');
-        $refuseUnverifiableDownloads = (bool) ($values['refuse_unverifiable_downloads'] ?? true);
+        $refuseUnverifiableDownloads = self::strictBool($values['refuse_unverifiable_downloads'] ?? true, 'refuse_unverifiable_downloads');
 
         return new self(
             navigationGroup: trim($navigationGroup),
@@ -150,5 +150,14 @@ final readonly class FilamentOptions
             is_string($value) && $value !== '' => $value,
             default => throw InvalidBindingStateException::invalidConfiguration($name.' must be a non-empty string or null.'),
         };
+    }
+
+    private static function strictBool(mixed $value, string $name): bool
+    {
+        if (! is_bool($value)) {
+            throw InvalidBindingStateException::invalidConfiguration($name.' must be a boolean.');
+        }
+
+        return $value;
     }
 }

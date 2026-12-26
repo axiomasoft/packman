@@ -80,10 +80,43 @@ final class MonorepoSplitter
                 continue;
             }
 
-            $fullPath = $root.'/'.trim($path, '/');
+            $cleanPath = trim($path, '/');
+
+            if (
+                str_contains($cleanPath, "\0")
+                || str_contains($cleanPath, '\\')
+                || str_starts_with($cleanPath, '-')
+                || in_array('..', explode('/', $cleanPath), true)
+            ) {
+                $diagnostics[] = "[{$name}] Invalid split path: {$path}";
+
+                continue;
+            }
+
+            $fullPath = $root.'/'.$cleanPath;
+            $realRoot = realpath($root);
+            $realFull = realpath($fullPath);
 
             if (! is_dir($fullPath)) {
                 $diagnostics[] = "[{$name}] Split directory missing: {$path}";
+
+                continue;
+            }
+
+            if (is_link($fullPath) || ! is_string($realRoot) || ! is_string($realFull) || ! str_starts_with($realFull, $realRoot.DIRECTORY_SEPARATOR)) {
+                $diagnostics[] = "[{$name}] Split directory escapes repository root or is a symlink: {$path}";
+
+                continue;
+            }
+
+            if (preg_match('/\A[a-zA-Z0-9._\/@-]+\z/', $name) !== 1 || str_starts_with($name, '-') || str_contains($name, '..')) {
+                $diagnostics[] = "[{$name}] Invalid split target name.";
+
+                continue;
+            }
+
+            if (preg_match('/\A[a-zA-Z0-9._\/-]+\z/', $branch) !== 1 || str_starts_with($branch, '-') || str_contains($branch, '..')) {
+                $diagnostics[] = "[{$name}] Invalid split branch name: {$branch}";
 
                 continue;
             }
@@ -103,7 +136,6 @@ final class MonorepoSplitter
                 }
             }
 
-            $cleanPath = trim($path, '/');
             $splitBranch = 'split/'.str_replace(['/', '@'], '-', $name);
             $cmd = ['git', 'subtree', 'split', "--prefix={$cleanPath}", "--branch={$splitBranch}"];
 

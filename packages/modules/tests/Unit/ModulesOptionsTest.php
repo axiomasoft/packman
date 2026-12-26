@@ -68,3 +68,19 @@ it('accepts schema_set_managed ddl_mode and rejects invalid ddl_mode values', fu
         expect($exception->violations)->toContain('ddl_mode: must be "runtime_ddl" or "schema_set_managed"');
     }
 });
+
+it('rejects cache_path traversal, null bytes, and invalid SQL table names', function (array $config, string $expectedPath): void {
+    try {
+        ModulesOptions::fromArray($config);
+        $this->fail('Invalid configuration was accepted.');
+    } catch (InvalidConfiguration $exception) {
+        expect(array_any($exception->violations, static fn (string $v): bool => str_starts_with($v, $expectedPath.':')))->toBeTrue();
+    }
+})->with([
+    'relative traversal' => [['cache_path' => '../escape/modules.php'], 'cache_path'],
+    'nested traversal' => [['cache_path' => 'bootstrap/../../etc/modules.php'], 'cache_path'],
+    'null byte' => [['cache_path' => "bootstrap/cache/modules.php\0.txt"], 'cache_path'],
+    'sql injection modules table' => [['tables' => ['modules' => 'mod_modules; DROP TABLE users']], 'tables.modules'],
+    'uppercase records table' => [['tables' => ['records' => 'ModRecords']], 'tables.records'],
+    'hyphenated lifecycle log table' => [['tables' => ['lifecycle_log' => 'mod-log']], 'tables.lifecycle_log'],
+]);

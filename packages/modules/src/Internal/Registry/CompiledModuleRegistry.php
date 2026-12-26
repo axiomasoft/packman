@@ -259,12 +259,25 @@ final class CompiledModuleRegistry implements ModuleRegistry
             throw CompilationException::corruptArtifact($this->cachePath.' has an invalid payload');
         }
 
-        /** @var array{modules: list<array<string, mixed>>, registry: array<array-key, mixed>} $data */
-        $this->compiledPayload = $data;
+        /** @var array{modules: list<array<string, mixed>>, registry: array<array-key, mixed>, integrity?: mixed} $data */
+        if (isset($data['integrity']) || isset($data['registry']['schema'])) {
+            $storedIntegrity = $data['integrity'] ?? null;
+
+            if (! is_string($storedIntegrity) || ! hash_equals(self::computeIntegrity($data['modules'], $data['registry']), $storedIntegrity)) {
+                throw CompilationException::corruptArtifact($this->cachePath.' failed integrity verification');
+            }
+        }
+
+        $payload = [
+            'modules' => $data['modules'],
+            'registry' => $data['registry'],
+        ];
+
+        $this->compiledPayload = $payload;
         $this->compiledStamp = $stamp;
         $this->snapshotPinned = true;
 
-        return $data;
+        return $payload;
     }
 
     /**
@@ -280,7 +293,7 @@ final class CompiledModuleRegistry implements ModuleRegistry
             return null;
         }
 
-        if (! is_file($this->cachePath)) {
+        if (is_link($this->cachePath) || ! is_file($this->cachePath)) {
             throw CompilationException::corruptArtifact($this->cachePath.' is not a regular file');
         }
 
@@ -311,14 +324,39 @@ final class CompiledModuleRegistry implements ModuleRegistry
     /** @param  list<CompiledModule>  $modules */
     public static function writeAtomic(string $path, array $modules, ?CompiledRegistry $registry = null): void
     {
+        if (is_link($path)) {
+            throw new RuntimeException(sprintf('Refusing to write compiled registry through symlink [%s].', $path));
+        }
+
+        $effectiveRegistry = $registry ?? CompiledRegistry::empty();
+
+        foreach ($effectiveRegistry->settings as $setting) {
+            if ($setting->definition->sensitive && $setting->definition->default !== null) {
+                throw CompilationException::corruptArtifact(sprintf(
+                    'sensitive setting [%s.%s] cannot persist a non-null plaintext default in compiled cache',
+                    $setting->namespace,
+                    $setting->definition->key,
+                ));
+            }
+        }
+
+        $serializedModules = array_map(static fn (CompiledModule $module): array => $module->toArray(), $modules);
+        $serializedRegistry = $effectiveRegistry->toArray();
         $payload = [
-            'modules' => array_map(static fn (CompiledModule $module): array => $module->toArray(), $modules),
-            'registry' => ($registry ?? CompiledRegistry::empty())->toArray(),
+            'modules' => $serializedModules,
+            'registry' => $serializedRegistry,
+            'integrity' => self::computeIntegrity($serializedModules, $serializedRegistry),
         ];
+
+        self::assertExportSafe($payload);
 
         $directory = dirname($path);
 
-        if (! is_dir($directory) && ! @mkdir($directory, recursive: true) && ! is_dir($directory)) {
+        if (is_link($directory)) {
+            throw new RuntimeException(sprintf('Refusing to write compiled registry inside symlinked directory [%s].', $directory));
+        }
+
+        if (! is_dir($directory) && ! @mkdir($directory, 0750, true) && ! is_dir($directory)) {
             throw new RuntimeException(sprintf('Unable to create compiled registry directory [%s].', $directory));
         }
 
@@ -331,18 +369,58 @@ final class CompiledModuleRegistry implements ModuleRegistry
         // (ErrorException) ahead of these explicit, typed failures.
         $contents = "<?php\n\nreturn ".var_export($payload, true).";\n";
 
-        if (@file_put_contents($tmpPath, $contents, LOCK_EX) !== strlen($contents)) {
+        if (@file_put_contents($tmpPath, $contents, LOCK_EX) !== strlen($contents) || ! @chmod($tmpPath, 0640)) {
             @unlink($tmpPath);
 
             throw new RuntimeException(sprintf('Unable to write temporary compiled registry [%s].', $tmpPath));
         }
 
-        if (! @rename($tmpPath, $path)) {
+        if (is_link($path) || ! @rename($tmpPath, $path)) {
             @unlink($tmpPath);
 
             throw new RuntimeException(sprintf('Unable to move compiled registry into place [%s].', $path));
         }
 
         self::invalidateOpcache($path);
+    }
+
+    /**
+     * @param  list<array<array-key, mixed>>  $modules
+     * @param  array<array-key, mixed>  $registry
+     */
+    private static function computeIntegrity(array $modules, array $registry): string
+    {
+        return hash(
+            'sha256',
+            CompiledRegistry::SCHEMA."\0".json_encode(
+                ['modules' => $modules, 'registry' => $registry],
+                JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE,
+            ),
+        );
+    }
+
+    private static function assertExportSafe(mixed $value, string $path = 'payload'): void
+    {
+        if ($value === null || is_bool($value) || is_int($value) || is_string($value)) {
+            return;
+        }
+
+        if (is_float($value)) {
+            if (! is_finite($value)) {
+                throw CompilationException::corruptArtifact($path.' contains a non-finite float');
+            }
+
+            return;
+        }
+
+        if (is_array($value)) {
+            foreach ($value as $key => $item) {
+                self::assertExportSafe($item, $path.'.'.$key);
+            }
+
+            return;
+        }
+
+        throw CompilationException::corruptArtifact($path.' contains non-scalar value of type '.get_debug_type($value));
     }
 }

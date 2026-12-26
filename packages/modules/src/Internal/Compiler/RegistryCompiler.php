@@ -135,12 +135,6 @@ final readonly class RegistryCompiler implements ModuleCompilation
             $manifests,
         );
         $extensions = array_map(static fn (NormalizedExtension $record): array => $record->canonical(), $effective);
-        $fingerprint = CompiledRegistry::hashCanonical(
-            compiler: $compiler,
-            modules: $modules,
-            extensions: $extensions,
-            replacements: $applied['replacements'],
-        );
 
         return new CompiledRegistry(
             entities: $this->filter->filterEntities(entities: $entities, removed: $removed),
@@ -156,7 +150,6 @@ final readonly class RegistryCompiler implements ModuleCompilation
             listeners: $this->filter->filterListeners(listeners: array_column(array_map(static fn (ModuleManifest $manifest): array => [
                 'module' => $manifest->composerName, 'listeners' => $manifest->listeners,
             ], $manifests), 'listeners', 'module'), removed: $removed),
-            fingerprint: $fingerprint,
             compiler: $compiler,
             modules: $modules,
             extensions: $extensions,

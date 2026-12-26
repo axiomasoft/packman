@@ -46,11 +46,26 @@ final readonly class PanelAdmission implements PanelAdmitter
             return null;
         }
 
-        if ($scopeType !== null && (trim($scopeType) === '' || trim((string) $scopeId) === '')) {
-            return null;
+        if ($scopeType !== null) {
+            $scopeIdStr = (string) $scopeId;
+
+            if (
+                $scopeType === ''
+                || $scopeIdStr === ''
+                || $scopeType !== trim($scopeType)
+                || $scopeIdStr !== trim($scopeIdStr)
+                || preg_match('/[\x00-\x1F\x7F]/', $scopeType) === 1
+                || preg_match('/[\x00-\x1F\x7F]/', $scopeIdStr) === 1
+            ) {
+                return null;
+            }
         }
 
-        if ($panel->scopeMode() === AssignmentScopeMode::None && $scopeType !== null) {
+        if ($panel->scopeMode() === AssignmentScopeMode::None) {
+            if ($scopeType !== null) {
+                return null;
+            }
+        } elseif ($panel->scopeTypes() === []) {
             return null;
         }
 
@@ -58,7 +73,7 @@ final readonly class PanelAdmission implements PanelAdmitter
             return null;
         }
 
-        if ($scopeType !== null && $panel->scopeTypes() !== [] && ! in_array($scopeType, $panel->scopeTypes(), true)) {
+        if ($scopeType !== null && ! in_array($scopeType, $panel->scopeTypes(), true)) {
             return null;
         }
 
