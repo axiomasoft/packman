@@ -99,15 +99,20 @@ final class ExtensionRegistrar implements PackageRegistrar
         $app->singletonIf(PluginCatalog::class, static fn (): PluginCatalog => new PluginCatalog);
         $app->singletonIf(PluginFacetCoordinator::class, static fn (): PluginFacetCoordinator => new PluginFacetCoordinator);
 
-        $app->singleton(FrozenContributions::class, static function (Application $app): FrozenContributions {
+        $app->singletonIf(FrozenContributions::class, static function (Application $app): FrozenContributions {
             [$configured, $disabled] = self::coordinator($app)->pluginConfiguration($app);
             $catalog = $app->make(PluginCatalog::class);
 
             return $catalog->compile($app, $configured, $disabled);
         });
 
-        $app->alias(FrozenContributions::class, Contributions::class);
-        $app->alias(FrozenContributions::class, PluginInspector::class);
+        if (! $app->bound(Contributions::class)) {
+            $app->alias(FrozenContributions::class, Contributions::class);
+        }
+
+        if (! $app->bound(PluginInspector::class)) {
+            $app->alias(FrozenContributions::class, PluginInspector::class);
+        }
 
         $app->beforeResolving(OptionsFactory::class, static function (string $abstract, array $parameters, mixed $container): void {
             if (! $container instanceof Application || $container->bound($abstract)) {
@@ -123,16 +128,19 @@ final class ExtensionRegistrar implements PackageRegistrar
 
         self::coordinator($app)->registerSchemaResolutionHooks($app, self::hasPendingPlugins(...));
 
-        $app->singleton(Capabilities::class, static fn (Application $app): Capabilities => new CapabilitiesRegistry(
+        $app->singletonIf(Capabilities::class, static fn (Application $app): Capabilities => new CapabilitiesRegistry(
             $app->make(FrozenContributions::class),
             $app,
         ));
 
-        $app->singleton(ExtensionRegistry::class, static fn (Application $app): ExtensionRegistry => new ExtensionRegistry(
+        $app->singletonIf(ExtensionRegistry::class, static fn (Application $app): ExtensionRegistry => new ExtensionRegistry(
             $app->make(FrozenContributions::class),
             $app,
         ));
-        $app->alias(ExtensionRegistry::class, Extensions::class);
+
+        if (! $app->bound(Extensions::class)) {
+            $app->alias(ExtensionRegistry::class, Extensions::class);
+        }
     }
 
     public function boot(Application $app): void

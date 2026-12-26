@@ -11,6 +11,7 @@ use Filament\Forms\Components\TextInput;
 use Filament\Schemas\Components\Component;
 use Filament\Schemas\Components\Section;
 use Illuminate\Contracts\Encryption\DecryptException;
+use Illuminate\Contracts\Encryption\StringEncrypter;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Validation\ValidationException;
 use JsonException;
@@ -25,6 +26,7 @@ use Packman\Panels\Data\Panel\PanelFormData;
 use Packman\Panels\Data\Subjects\SubjectNode;
 use Packman\Panels\Exceptions\Permissions\PolicyConflictException;
 use Packman\Panels\Exceptions\Subjects\SubjectResolutionFailed;
+use Psr\Clock\ClockInterface;
 
 /**
  * Stateless AES-sealed Filament binding form helper with server-side editability and optimistic concurrency enforcement.
@@ -58,6 +60,8 @@ final readonly class BindingEditor
         private PanelRegistry $panels,
         private PanelFormProjector $projector,
         private SubjectChainResolver $subjects,
+        private ?ClockInterface $clock = null,
+        private ?StringEncrypter $encrypter = null,
     ) {}
 
     public static function fieldId(string $key): string
@@ -158,7 +162,7 @@ final readonly class BindingEditor
 
         $payload = [
             'purpose' => self::CONTEXT_PURPOSE,
-            'issued_at' => time(),
+            'issued_at' => $this->now(),
             'tenant' => $subject->tenantId,
             'type' => $subject->type,
             'id' => $subject->id,
@@ -173,7 +177,7 @@ final readonly class BindingEditor
         ];
 
         return [
-            'context' => Crypt::encryptString(json_encode($payload, JSON_THROW_ON_ERROR)),
+            'context' => $this->encryptString(json_encode($payload, JSON_THROW_ON_ERROR)),
             'fields' => $fields,
             'reason' => '',
         ];
@@ -201,7 +205,7 @@ final readonly class BindingEditor
         $maxAgeSeconds = $expectation !== null && $expectation->maxAgeSeconds !== null
             ? $expectation->maxAgeSeconds
             : self::DEFAULT_MAX_AGE_SECONDS;
-        $unsealed = self::unsealContext($data['context'] ?? null, $maxAgeSeconds);
+        $unsealed = $this->unsealContext($data['context'] ?? null, $maxAgeSeconds);
 
         if (! hash_equals($expectedTenantId, $unsealed['tenant'])) {
             throw BindingAuthorizationException::invalidContext('Encrypted binding context tenant mismatch.');
@@ -410,14 +414,14 @@ final readonly class BindingEditor
      *
      * @throws BindingAuthorizationException
      */
-    private static function unsealContext(mixed $ciphertext, int $maxAgeSeconds): array
+    private function unsealContext(mixed $ciphertext, int $maxAgeSeconds): array
     {
         if (! is_string($ciphertext) || $ciphertext === '' || $maxAgeSeconds < 0) {
             throw BindingAuthorizationException::invalidContext();
         }
 
         try {
-            $decoded = json_decode(Crypt::decryptString($ciphertext), true, flags: JSON_THROW_ON_ERROR);
+            $decoded = json_decode($this->decryptString($ciphertext), true, flags: JSON_THROW_ON_ERROR);
         } catch (DecryptException|JsonException) {
             throw BindingAuthorizationException::invalidContext();
         }
@@ -433,7 +437,7 @@ final readonly class BindingEditor
             throw BindingAuthorizationException::invalidContext();
         }
 
-        $now = time();
+        $now = $this->now();
 
         if ($issuedAt > $now + self::MAX_FUTURE_SKEW_SECONDS || ($now - $issuedAt) > $maxAgeSeconds) {
             throw BindingAuthorizationException::invalidContext('Encrypted binding context has expired.');
@@ -642,5 +646,24 @@ final readonly class BindingEditor
         return ($local['operation'] ?? null) === $submitted['operation']
             && array_key_exists('value', $local)
             && $local['value'] === $submitted['value'];
+    }
+
+    private function now(): int
+    {
+        return $this->clock?->now()->getTimestamp() ?? time();
+    }
+
+    private function encryptString(string $value): string
+    {
+        return $this->encrypter !== null
+            ? $this->encrypter->encryptString($value)
+            : Crypt::encryptString($value);
+    }
+
+    private function decryptString(string $payload): string
+    {
+        return $this->encrypter !== null
+            ? $this->encrypter->decryptString($payload)
+            : Crypt::decryptString($payload);
     }
 }

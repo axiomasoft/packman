@@ -116,19 +116,30 @@ final readonly class OpenApiResponse
         }
 
         $statusKey = (string) $statusCode;
-        $responseSpec = $responses[$statusKey] ?? $responses['default'] ?? null;
+        $rangeKey = ((int) floor($statusCode / 100)).'XX';
+        $responseSpec = $responses[$statusKey] ?? $responses[$rangeKey] ?? $responses['default'] ?? null;
 
         if (! is_array($responseSpec)) {
             throw new ContractAssertionException("OpenAPI status [{$statusKey}] is not defined on [{$lowerMethod} {$path}].");
         }
 
+        if (is_string($responseSpec['$ref'] ?? null)) {
+            $responseSpec = $this->inlineInternalRefs($responseSpec);
+        }
+
         $content = $responseSpec['content'] ?? null;
 
-        if (! is_array($content) || ! is_array($content[$mediaType] ?? null)) {
+        if (! is_array($content)) {
             throw new ContractAssertionException("OpenAPI media type [{$mediaType}] is not defined on [{$lowerMethod} {$path} {$statusKey}].");
         }
 
-        $schema = $content[$mediaType]['schema'] ?? null;
+        $matchedMedia = self::matchMediaType($content, $mediaType);
+
+        if (! is_array($matchedMedia)) {
+            throw new ContractAssertionException("OpenAPI media type [{$mediaType}] is not defined on [{$lowerMethod} {$path} {$statusKey}].");
+        }
+
+        $schema = $matchedMedia['schema'] ?? null;
 
         if (! is_array($schema)) {
             throw new ContractAssertionException("OpenAPI schema missing for [{$lowerMethod} {$path} {$statusKey} {$mediaType}].");
@@ -136,6 +147,32 @@ final readonly class OpenApiResponse
 
         /** @var array<string, mixed> $schema */
         return $schema;
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $content
+     * @return array<array-key, mixed>|null
+     */
+    private static function matchMediaType(array $content, string $mediaType): ?array
+    {
+        if (is_array($content[$mediaType] ?? null)) {
+            return $content[$mediaType];
+        }
+
+        $normalizedTarget = self::normalizeMediaType($mediaType);
+
+        foreach ($content as $declared => $spec) {
+            if (is_string($declared) && is_array($spec) && self::normalizeMediaType($declared) === $normalizedTarget) {
+                return $spec;
+            }
+        }
+
+        return null;
+    }
+
+    private static function normalizeMediaType(string $mediaType): string
+    {
+        return strtolower(trim(explode(';', $mediaType, 2)[0]));
     }
 
     /**

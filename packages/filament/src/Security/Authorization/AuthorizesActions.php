@@ -33,8 +33,10 @@ use Illuminate\Database\Eloquent\Model;
 use Livewire\ImplicitlyBoundMethod;
 use Packman\Attributes\Internal;
 use Packman\Filament\Contracts\FilamentSurfaceGate;
-use Packman\Filament\Internal\Surface\DefaultFilamentSurfaceGate;
+use Packman\Filament\Contracts\WritePdoRefreshingSurfaceGate;
+use Packman\Filament\Internal\Configuration\FilamentOptions;
 use Packman\Filament\Internal\Surface\FilamentContext;
+use Packman\Filament\PackmanFilamentPlugin;
 use ReflectionFunction;
 use ReflectionMethod;
 use ReflectionProperty;
@@ -372,7 +374,7 @@ final class AuthorizesActions
         $context = FilamentContext::current();
         $surfaceGate = self::surfaceGate();
 
-        if (! ($surfaceGate instanceof DefaultFilamentSurfaceGate && $context !== null && $context->enforced() && ! $context->excludes('resources', $owner[0]))) {
+        if (! ($surfaceGate instanceof WritePdoRefreshingSurfaceGate && $context !== null && $context->enforced() && ! $context->excludes('resources', $owner[0]))) {
             $ownerQuery = $ownerRecord->newQuery();
             $ownerQuery->getQuery()->useWritePdo();
             $fresh = $ownerQuery->whereKey($ownerRecord->getKey())->first();
@@ -400,13 +402,25 @@ final class AuthorizesActions
         }
 
         $name = FilamentContext::ability($action->getName() ?? 'unnamed');
+        $aliases = self::abilityAliases();
 
-        return match ($name) {
-            'edit' => 'update',
-            'revoke' => 'delete',
-            'why', 'why_grant' => 'view',
-            default => $name,
-        };
+        return $aliases[$name] ?? $name;
+    }
+
+    /** @return array<string, string> */
+    private static function abilityAliases(): array
+    {
+        $plugin = FilamentContext::serving()?->plugin;
+
+        if ($plugin instanceof PackmanFilamentPlugin) {
+            return $plugin->getAbilityAliases();
+        }
+
+        if (app()->bound(FilamentOptions::class)) {
+            return resolve(FilamentOptions::class)->abilityAliases;
+        }
+
+        return FilamentOptions::DEFAULT_ABILITY_ALIASES;
     }
 
     private static function surfaceGate(): FilamentSurfaceGate

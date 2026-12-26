@@ -10,15 +10,19 @@ use Packman\Panels\SavedViews\Data\ViewField;
 use Packman\Panels\SavedViews\Data\ViewSchema;
 
 #[Internal]
-final class ViewConfigValidator
+final readonly class ViewConfigValidator
 {
-    private const int MAX_PRESENTATION_KEYS = 50;
-
-    private const int MAX_PRESENTATION_DEPTH = 3;
-
-    private const int MAX_PRESENTATION_KEY_BYTES = 128;
-
-    private const int MAX_PRESENTATION_STRING_BYTES = 4_096;
+    public function __construct(
+        private int $maxPresentationKeys = 50,
+        private int $maxPresentationDepth = 3,
+        private int $maxPresentationKeyBytes = 128,
+        private int $maxPresentationStringBytes = 4_096,
+        private int $maxFilterDepth = 4,
+        private int $maxFilterNodes = 50,
+        private int $maxColumns = 50,
+        private int $maxSorts = 5,
+        private int $maxInValues = 100,
+    ) {}
 
     /**
      * @param  array<string, mixed>  $config
@@ -51,7 +55,7 @@ final class ViewConfigValidator
 
         $columns = $config['columns'] ?? [];
 
-        if (! is_array($columns) || count($columns) > 50 || ! array_is_list($columns)) {
+        if (! is_array($columns) || count($columns) > $this->maxColumns || ! array_is_list($columns)) {
             throw new InvalidArgumentException('Invalid view projection.');
         }
 
@@ -69,7 +73,7 @@ final class ViewConfigValidator
 
         $sorts = $config['sorts'] ?? [];
 
-        if (! is_array($sorts) || count($sorts) > 5 || ! array_is_list($sorts)) {
+        if (! is_array($sorts) || count($sorts) > $this->maxSorts || ! array_is_list($sorts)) {
             throw new InvalidArgumentException('Invalid view sort.');
         }
 
@@ -91,7 +95,7 @@ final class ViewConfigValidator
 
     private function validatePresentation(mixed $presentation, int $depth = 1): void
     {
-        if (! is_array($presentation) || $depth > self::MAX_PRESENTATION_DEPTH || count($presentation) > self::MAX_PRESENTATION_KEYS) {
+        if (! is_array($presentation) || $depth > $this->maxPresentationDepth || count($presentation) > $this->maxPresentationKeys) {
             throw new InvalidArgumentException('Invalid view presentation.');
         }
 
@@ -100,11 +104,11 @@ final class ViewConfigValidator
         }
 
         foreach ($presentation as $key => $value) {
-            if ($depth === 1 && (! is_string($key) || $key === '' || strlen($key) > self::MAX_PRESENTATION_KEY_BYTES)) {
+            if ($depth === 1 && (! is_string($key) || $key === '' || strlen($key) > $this->maxPresentationKeyBytes)) {
                 throw new InvalidArgumentException('Invalid view presentation.');
             }
 
-            if (is_string($key) && strlen($key) > self::MAX_PRESENTATION_KEY_BYTES) {
+            if (is_string($key) && strlen($key) > $this->maxPresentationKeyBytes) {
                 throw new InvalidArgumentException('Invalid view presentation.');
             }
 
@@ -121,7 +125,7 @@ final class ViewConfigValidator
             }
 
             if (is_string($value)) {
-                if (strlen($value) > self::MAX_PRESENTATION_STRING_BYTES) {
+                if (strlen($value) > $this->maxPresentationStringBytes) {
                     throw new InvalidArgumentException('Invalid view presentation.');
                 }
 
@@ -170,7 +174,7 @@ final class ViewConfigValidator
      */
     private function filter(array $node, array $fields, int $depth, int &$nodes): void
     {
-        if ($depth > 4 || ++$nodes > 50) {
+        if ($depth > $this->maxFilterDepth || ++$nodes > $this->maxFilterNodes) {
             throw new InvalidArgumentException('View filter is too complex.');
         }
 
@@ -203,7 +207,7 @@ final class ViewConfigValidator
             if (
                 ! is_array($values)
                 || ! array_is_list($values)
-                || count($values) > 100
+                || count($values) > $this->maxInValues
                 || array_any($values, static fn (mixed $item): bool => ! is_scalar($item) || (is_float($item) && ! is_finite($item)))
             ) {
                 throw new InvalidArgumentException('View filter list is invalid.');

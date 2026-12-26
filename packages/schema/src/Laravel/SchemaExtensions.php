@@ -4,9 +4,8 @@ declare(strict_types=1);
 
 namespace Packman\Schema\Laravel;
 
-use Closure;
+use Illuminate\Container\Container as LaravelContainer;
 use Illuminate\Contracts\Foundation\Application;
-use Illuminate\Database\Connection;
 use InvalidArgumentException;
 use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
@@ -15,6 +14,7 @@ use Packman\Schema\Contracts\Compiler\SchemaOwnership;
 use Packman\Schema\Contracts\Compiler\ScopedSchemaOwnership;
 use Packman\Schema\Contracts\Migration\ModuleMigrationBoundary;
 use Packman\Schema\Contracts\Migration\SchemaSetProvider;
+use Packman\Schema\Internal\Migration\FallbackModuleMigrationBoundary;
 use WeakMap;
 
 /**
@@ -91,13 +91,19 @@ final class SchemaExtensions
      */
     public static function registerExtensionModuleBoundary(Application $app): void
     {
-        $app->singletonIf(ModuleMigrationBoundary::class, static fn (): ModuleMigrationBoundary => new class implements ModuleMigrationBoundary
-        {
-            public function run(Connection $connection, string $connectionName, array $owners, Closure $run): void
-            {
-                $connection->transaction($run);
-            }
-        });
+        $app->singletonIf(FallbackModuleMigrationBoundary::class);
+
+        if (! $app->bound(ModuleMigrationBoundary::class)) {
+            $app->alias(FallbackModuleMigrationBoundary::class, ModuleMigrationBoundary::class);
+        }
+    }
+
+    /** Whether `ModuleMigrationBoundary` is currently bound only to the standalone extension fallback. */
+    public static function hasFallbackModuleBoundary(Application $app): bool
+    {
+        return $app instanceof LaravelContainer
+            && $app->isAlias(ModuleMigrationBoundary::class)
+            && $app->getAlias(ModuleMigrationBoundary::class) === FallbackModuleMigrationBoundary::class;
     }
 
     private static function markProviderTagged(Application $app, string $provider): bool

@@ -19,6 +19,7 @@ use Packman\Modules\Contracts\Registry\ModuleRegistry;
 use Packman\Panels\Contracts\Admission\PanelAdmissionGate;
 use Packman\Panels\Contracts\Admission\PanelAdmitter;
 use Packman\Panels\Contracts\Admission\PanelPolicyResolver;
+use Packman\Panels\Contracts\Registry\FreezablePanelRegistry;
 use Packman\Panels\Contracts\Registry\PanelCatalogue;
 use Packman\Panels\Contracts\Registry\PanelProvider;
 use Packman\Panels\Contracts\Registry\PanelRegistry;
@@ -46,7 +47,7 @@ final class PanelsBindingsRegistrar implements PackageRegistrar
     #[Override]
     public function register(Application $app): void
     {
-        $app->singleton(PanelsOptions::class, static fn (Application $app): PanelsOptions => self::resolveOptions($app));
+        $app->singletonIf(PanelsOptions::class, static fn (Application $app): PanelsOptions => self::resolveOptions($app));
 
         ConfigSectionRegistration::registerValidator(
             $app,
@@ -56,7 +57,7 @@ final class PanelsBindingsRegistrar implements PackageRegistrar
             },
         );
 
-        $app->singleton(PanelRegistry::class, static function (Application $app): PanelRegistryImpl {
+        $app->singletonIf(PanelRegistry::class, static function (Application $app): PanelRegistryImpl {
             $compiler = new PanelCompiler(static fn (): array => $app->make(PanelsOptions::class)->defaults);
 
             return new PanelRegistryImpl($app, $compiler);
@@ -121,7 +122,7 @@ final class PanelsBindingsRegistrar implements PackageRegistrar
             if ($app->bound(PanelRegistry::class)) {
                 $registry = $app->get(PanelRegistry::class);
 
-                if ($registry instanceof PanelRegistryImpl) {
+                if ($registry instanceof FreezablePanelRegistry) {
                     $registry->freeze();
                 }
             }

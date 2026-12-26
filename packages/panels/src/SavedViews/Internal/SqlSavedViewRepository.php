@@ -62,7 +62,7 @@ final readonly class SqlSavedViewRepository implements SavedViewRepository
             strlen($input->kind) > 64
             || preg_match('/\A[a-z0-9_.-]+\z/', $input->kind) !== 1
             || ! self::isValidLocalizedName($input->localizedName)
-            || strlen(json_encode(JsonDocuments::map($input->config), JSON_THROW_ON_ERROR)) > 65_536
+            || strlen(json_encode(JsonDocuments::map($input->config), JSON_THROW_ON_ERROR)) > $this->options->viewLimits['max_payload_bytes']
         ) {
             throw new InvalidArgumentException('Invalid saved view input.');
         }

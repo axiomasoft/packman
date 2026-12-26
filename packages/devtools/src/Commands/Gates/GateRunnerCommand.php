@@ -31,6 +31,7 @@ final class GateRunnerCommand extends Command
     {
         $this
             ->addOption('only', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'Filter gate IDs to execute.')
+            ->addOption('skip', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'Gate IDs to skip.')
             ->addOption('json', null, InputOption::VALUE_NONE, 'Emit JSON report.')
             ->addOption('root', null, InputOption::VALUE_REQUIRED, 'Monorepo root directory.', $this->defaultRootPath);
     }
@@ -42,9 +43,10 @@ final class GateRunnerCommand extends Command
         $rootPath = is_string($rawRoot) && $rawRoot !== '' ? $rawRoot : $this->defaultRootPath;
 
         $onlyIds = OptionList::parse($input->getOption('only'));
+        $skipIds = OptionList::parse($input->getOption('skip'));
 
         $runner = $this->runner ?? GateRunner::default();
-        $results = $runner->run($rootPath, $onlyIds);
+        $results = $runner->run($rootPath, $onlyIds, $skipIds);
 
         if ($results === []) {
             $output->writeln('<error>No matching quality gates executed.</error>');

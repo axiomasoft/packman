@@ -11,6 +11,7 @@ use Packman\Attributes\SpiKind;
 use Packman\Foundation\Concerns\RegistersNothingOnBoot;
 use Packman\Foundation\Contracts\PackageRegistrar;
 use Packman\Modules\Contracts\Entities\EntityRegistry;
+use Packman\Panels\Internal\Configuration\PanelsOptions;
 use Packman\Panels\Internal\Subjects\EntityViewSchemaProvider;
 use Packman\Panels\SavedViews\Contracts\SavedViewRepository;
 use Packman\Panels\SavedViews\Contracts\ViewAccessPolicy;
@@ -37,7 +38,25 @@ final class SavedViewsBindingsRegistrar implements PackageRegistrar
         });
 
         $app->singletonIf(ViewAccessPolicy::class, DenyViewAccessPolicy::class);
-        $app->singleton(ViewConfigValidator::class);
-        $app->singleton(SavedViewRepository::class, static fn (Application $app): SavedViewRepository => (new SavedViewRepositoryFactory)->make($app));
+
+        $app->singletonIf(ViewConfigValidator::class, static function (Application $app): ViewConfigValidator {
+            $limits = $app->bound(PanelsOptions::class)
+                ? $app->make(PanelsOptions::class)->viewLimits
+                : PanelsOptions::DEFAULT_VIEW_LIMITS;
+
+            return new ViewConfigValidator(
+                maxPresentationKeys: $limits['max_presentation_keys'],
+                maxPresentationDepth: $limits['max_presentation_depth'],
+                maxPresentationKeyBytes: $limits['max_presentation_key_bytes'],
+                maxPresentationStringBytes: $limits['max_presentation_string_bytes'],
+                maxFilterDepth: $limits['max_filter_depth'],
+                maxFilterNodes: $limits['max_filter_nodes'],
+                maxColumns: $limits['max_columns'],
+                maxSorts: $limits['max_sorts'],
+                maxInValues: $limits['max_in_values'],
+            );
+        });
+
+        $app->singletonIf(SavedViewRepository::class, static fn (Application $app): SavedViewRepository => (new SavedViewRepositoryFactory)->make($app));
     }
 }

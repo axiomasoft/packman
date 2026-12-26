@@ -8,6 +8,7 @@ use Packman\Attributes\Internal;
 use Packman\Config\Data\SecretRef;
 use Packman\Doctor\Contracts\DoctorCheck;
 use Packman\Doctor\Contracts\DoctorRegistryContract;
+use Packman\Doctor\Contracts\RequiresDatabaseCheck;
 use Packman\Doctor\Data\CheckResult;
 use Packman\Doctor\Data\DoctorContext;
 use Packman\Doctor\Data\DoctorFinding;
@@ -138,7 +139,11 @@ final readonly class DoctorReportBuilder
     ): CheckResult {
         $key = $check->key();
 
-        if ($connectionFailed && str_contains($key, '.schema')) {
+        $requiresDatabase = $check instanceof RequiresDatabaseCheck
+            ? $check->requiresDatabase()
+            : str_contains($key, '.schema');
+
+        if ($connectionFailed && $requiresDatabase) {
             return new CheckResult(
                 key: $key,
                 title: $this->titleOrKey($check),

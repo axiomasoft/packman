@@ -14,6 +14,7 @@ final readonly class MonorepoConfig
      * @param  list<PackageManifest>  $packages
      * @param  array<string, mixed>  $gates
      * @param  array<string, array<string, mixed>>  $profiles
+     * @param  array<string, mixed>  $scaffold
      */
     public function __construct(
         public string $name,
@@ -24,6 +25,7 @@ final readonly class MonorepoConfig
         public array $packages,
         public array $gates,
         public array $profiles,
+        public array $scaffold = [],
     ) {}
 
     public function errorUrnPrefix(): string
@@ -36,6 +38,50 @@ final readonly class MonorepoConfig
     public function disallowInternalCrossImports(): bool
     {
         return (bool) ($this->gates['disallow_internal_cross_imports'] ?? true);
+    }
+
+    /** @return list<string> */
+    public function customGateClasses(): array
+    {
+        return self::stringList($this->gates['custom'] ?? null);
+    }
+
+    /** @return list<string> */
+    public function disabledGateIds(): array
+    {
+        return self::stringList($this->gates['disabled'] ?? null);
+    }
+
+    /** @return list<string>|null */
+    public function systemOwnerPackages(): ?array
+    {
+        if (! array_key_exists('system_owner_packages', $this->gates) || ! is_array($this->gates['system_owner_packages'])) {
+            return null;
+        }
+
+        return self::stringList($this->gates['system_owner_packages']);
+    }
+
+    /** @return list<string>|null */
+    public function protectedTablePrefixes(): ?array
+    {
+        if (! array_key_exists('protected_table_prefixes', $this->gates) || ! is_array($this->gates['protected_table_prefixes'])) {
+            return null;
+        }
+
+        return self::stringList($this->gates['protected_table_prefixes']);
+    }
+
+    /** @return list<string> */
+    public function configCompositionExemptSegments(): array
+    {
+        $section = $this->gates['config_composition'] ?? null;
+
+        if (! is_array($section)) {
+            return [];
+        }
+
+        return self::stringList($section['exempt_segments'] ?? null);
     }
 
     /** @return ?array<string, mixed> */
@@ -53,5 +99,23 @@ final readonly class MonorepoConfig
         }
 
         return null;
+    }
+
+    /** @return list<string> */
+    private static function stringList(mixed $raw): array
+    {
+        if (! is_array($raw)) {
+            return [];
+        }
+
+        $items = [];
+
+        foreach ($raw as $entry) {
+            if (is_string($entry) && $entry !== '') {
+                $items[] = $entry;
+            }
+        }
+
+        return array_values(array_unique($items));
     }
 }

@@ -50,4 +50,17 @@ return [
     |
     */
     'acknowledged_dangerous_modes' => [],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Runtime Config Gate Build Commands
+    |--------------------------------------------------------------------------
+    |
+    | Additional Artisan command names that run during container image build
+    | or deployment packaging and should skip runtime-only checks.
+    |
+    */
+    'runtime_gate' => [
+        'build_commands' => [],
+    ],
 ];

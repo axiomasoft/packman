@@ -4,12 +4,22 @@ declare(strict_types=1);
 
 namespace Packman\DevTools\Scaffold;
 
+use InvalidArgumentException;
 use Packman\Attributes\Api;
 
 /** Value object resolving target relative paths, PSR-4 namespaces, composer names, and class names for MakeCommand. */
 #[Api(since: '1.0')]
 final readonly class Place
 {
+    /** @var array<string, string> */
+    public const array DEFAULT_VENDOR_NAMESPACES = [
+        'axiomasoft' => 'Packman',
+    ];
+
+    private const string NAMESPACE_PATTERN = '/\A[A-Za-z_][A-Za-z0-9_]*(?:\\\\[A-Za-z_][A-Za-z0-9_]*)*\z/';
+
+    private const string TABLE_PREFIX_PATTERN = '/\A[a-z][a-z0-9_]{1,15}\z/';
+
     public function __construct(
         public string $vendor,
         public string $slug,
@@ -21,8 +31,18 @@ final readonly class Place
         public string $relativeDirectory,
     ) {}
 
-    public static function fromInput(string $name, ?string $vendorOverride = null, ?string $baseDirectory = 'packages'): self
-    {
+    /**
+     * @param  array<string, string>  $vendorNamespaces
+     */
+    public static function fromInput(
+        string $name,
+        ?string $vendorOverride = null,
+        ?string $baseDirectory = 'packages',
+        array $vendorNamespaces = self::DEFAULT_VENDOR_NAMESPACES,
+        ?string $namespaceOverride = null,
+        ?string $tablePrefixOverride = null,
+        string $defaultVendor = 'axiomasoft',
+    ): self {
         $clean = trim($name);
 
         if (str_contains($clean, '/')) {
@@ -30,20 +50,45 @@ final readonly class Place
             $vendor = self::kebab($vendorOverride ?? $rawVendor);
             $slug = self::kebab($rawSlug);
         } else {
-            $vendor = self::kebab($vendorOverride ?? 'axiomasoft');
+            $vendor = self::kebab($vendorOverride ?? $defaultVendor);
             $slug = self::kebab($clean);
         }
 
         $shortSlug = str_starts_with($slug, 'packman-') ? substr($slug, 8) : $slug;
         $studlySlug = self::studly($shortSlug);
-        $studlyVendor = $vendor === 'axiomasoft' ? 'Packman' : self::studly($vendor);
-        $namespace = $studlyVendor.'\\'.$studlySlug;
-        $cleanedPrefix = preg_replace('/[^a-z]/', '', strtolower($shortSlug));
-        $prefixLetters = is_string($cleanedPrefix) && $cleanedPrefix !== '' ? $cleanedPrefix : 'pm';
-        $tablePrefix = substr($prefixLetters, 0, 2);
+        $mappedVendor = $vendorNamespaces[$vendor] ?? null;
+        $studlyVendor = is_string($mappedVendor) && trim($mappedVendor, '\\') !== ''
+            ? trim($mappedVendor, '\\')
+            : self::studly($vendor);
 
-        if (strlen($tablePrefix) < 2) {
-            $tablePrefix = str_pad($tablePrefix, 2, 'x');
+        if ($namespaceOverride !== null) {
+            $trimmedNamespace = trim($namespaceOverride, '\\');
+
+            if (preg_match(self::NAMESPACE_PATTERN, $trimmedNamespace) !== 1) {
+                throw new InvalidArgumentException("Invalid PSR-4 namespace [{$namespaceOverride}].");
+            }
+
+            $namespace = $trimmedNamespace;
+        } else {
+            $namespace = $studlyVendor.'\\'.$studlySlug;
+        }
+
+        if ($tablePrefixOverride !== null) {
+            $normalizedPrefix = rtrim(strtolower(trim($tablePrefixOverride)), '_');
+
+            if (preg_match(self::TABLE_PREFIX_PATTERN, $normalizedPrefix) !== 1) {
+                throw new InvalidArgumentException("Invalid table prefix [{$tablePrefixOverride}]; expected 2..16 lowercase alphanumeric/underscore characters starting with a letter.");
+            }
+
+            $tablePrefix = $normalizedPrefix;
+        } else {
+            $cleanedPrefix = preg_replace('/[^a-z]/', '', strtolower($shortSlug));
+            $prefixLetters = is_string($cleanedPrefix) && $cleanedPrefix !== '' ? $cleanedPrefix : 'pm';
+            $tablePrefix = substr($prefixLetters, 0, 2);
+
+            if (strlen($tablePrefix) < 2) {
+                $tablePrefix = str_pad($tablePrefix, 2, 'x');
+            }
         }
 
         $dirPrefix = $baseDirectory !== null && trim($baseDirectory, '/') !== ''

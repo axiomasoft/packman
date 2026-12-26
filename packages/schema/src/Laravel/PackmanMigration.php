@@ -25,6 +25,33 @@ use Packman\Schema\Data\Compiler\TableNames;
 #[Spi(kind: SpiKind::Implement, since: '1.0')]
 abstract class PackmanMigration extends Migration
 {
+    private ?Container $container = null;
+
+    private static ?Container $defaultContainer = null;
+
+    public function setContainer(?Container $container): void
+    {
+        $this->container = $container;
+    }
+
+    /**
+     * Scopes the default container used by newly instantiated {@see PackmanMigration} objects during a migrator run.
+     *
+     * @return ?Container previously active default container
+     */
+    public static function useContainer(?Container $container): ?Container
+    {
+        $previous = self::$defaultContainer;
+        self::$defaultContainer = $container;
+
+        return $previous;
+    }
+
+    protected function container(): Container
+    {
+        return $this->container ?? self::$defaultContainer ?? Container::getInstance();
+    }
+
     public function getConnection(): ?string
     {
         return $this->hasTables() ? $this->tables()->connection() : parent::getConnection();
@@ -38,12 +65,12 @@ abstract class PackmanMigration extends Migration
 
     protected function hasTables(): bool
     {
-        return Container::getInstance()->bound(TableNames::class);
+        return $this->container()->bound(TableNames::class);
     }
 
     protected function tables(): TableNames
     {
-        return Container::getInstance()->make(TableNames::class);
+        return $this->container()->make(TableNames::class);
     }
 
     protected function schema(): Builder
@@ -53,7 +80,7 @@ abstract class PackmanMigration extends Migration
 
     protected function db(): Connection
     {
-        return Container::getInstance()->make(DatabaseManager::class)->connection($this->getConnection());
+        return $this->container()->make(DatabaseManager::class)->connection($this->getConnection());
     }
 
     /**

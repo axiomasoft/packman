@@ -91,9 +91,27 @@ final class PackmanManifestReader
             }
         }
 
+        if ($profiles !== []) {
+            foreach ($packages as $package) {
+                if (! isset($profiles[$package->profile])) {
+                    throw new RuntimeException(sprintf(
+                        'Unknown package profile [%s] for [%s] in %s. Loaded profiles: %s.',
+                        $package->profile,
+                        $package->name,
+                        $manifestPath,
+                        implode(', ', array_keys($profiles)),
+                    ));
+                }
+            }
+        }
+
         $gates = is_array($data['gates'] ?? null) ? $data['gates'] : [];
         /** @var array<string, mixed> $typedGates */
         $typedGates = $gates;
+
+        $scaffold = is_array($data['scaffold'] ?? null) ? $data['scaffold'] : [];
+        /** @var array<string, mixed> $typedScaffold */
+        $typedScaffold = $scaffold;
 
         $providerLimit = $data['provider_max_lines'] ?? $typedGates['provider_size_limit'] ?? 80;
 
@@ -106,6 +124,7 @@ final class PackmanManifestReader
             packages: $packages,
             gates: $typedGates,
             profiles: $profiles,
+            scaffold: $typedScaffold,
         );
     }
 }

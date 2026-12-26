@@ -10,10 +10,10 @@ use Illuminate\Console\Command;
 use Override;
 use Packman\Attributes\Internal;
 use Packman\Doctor\Contracts\DoctorRegistryContract;
+use Packman\Doctor\Contracts\DoctorRunner;
 use Packman\Doctor\Data\DoctorContext;
 use Packman\Doctor\Data\DoctorReport;
 use Packman\Doctor\Enums\CheckStatus;
-use Packman\Doctor\Internal\DoctorReportBuilder;
 use Symfony\Component\Console\Formatter\OutputFormatter;
 use Symfony\Component\Console\Output\OutputInterface;
 
@@ -32,7 +32,7 @@ final class DoctorCommand extends Command
     #[Override]
     protected $description = 'Diagnose the Packman host setup (read-only)';
 
-    public function handle(DoctorReportBuilder $builder, DoctorRegistryContract $registry): int
+    public function handle(DoctorRunner $runner, DoctorRegistryContract $registry): int
     {
         $sample = filter_var($this->option('sample'), FILTER_VALIDATE_INT);
 
@@ -58,7 +58,7 @@ final class DoctorCommand extends Command
             return $this->usage('No doctor check matches --prefix='.implode(', ', $unknown).'.');
         }
 
-        $report = $builder->build(
+        $report = $runner->run(
             context: new DoctorContext(
                 production: $this->option('production') === true,
                 probeStorage: $this->option('probe-storage') === true,

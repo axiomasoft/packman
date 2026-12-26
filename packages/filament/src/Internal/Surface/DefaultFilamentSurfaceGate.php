@@ -26,7 +26,7 @@ use Packman\Context\Contracts\ContextScopeInterface;
 use Packman\Context\Data\ScopeRef;
 use Packman\Context\Exceptions\ScopeUnavailableException;
 use Packman\Filament\Contracts\FilamentPanelPlugin;
-use Packman\Filament\Contracts\FilamentSurfaceGate;
+use Packman\Filament\Contracts\WritePdoRefreshingSurfaceGate;
 use Packman\Filament\Enums\FilamentErrorCode;
 use Packman\Filament\Internal\Reflection\ClassTraits;
 use Packman\Panels\Contracts\Admission\PanelAdmitter;
@@ -42,7 +42,7 @@ use function Filament\get_authorization_response;
  * Default Filament surface authorization gate backed by Laravel Gate/Policies and optional PanelRegistry/Admitter.
  */
 #[Internal]
-final readonly class DefaultFilamentSurfaceGate implements FilamentSurfaceGate
+final readonly class DefaultFilamentSurfaceGate implements WritePdoRefreshingSurfaceGate
 {
     public function __construct(
         private Gate $gate,

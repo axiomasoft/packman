@@ -9,6 +9,7 @@ use Illuminate\Contracts\Foundation\Application;
 use Override;
 use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
+use Packman\Config\Contracts\CompileContextContributor;
 use Packman\Config\Contracts\ConfigSection;
 use Packman\Config\Contracts\SettingsLookup;
 use Packman\Config\Data\CompileContext;
@@ -50,16 +51,24 @@ final class ConfigRegistrar implements PackageRegistrar
             $allowUnsafe = $repo instanceof Repository && $repo->get('packman.unsafe.allow_in_production') === true;
             $environment = $app->environment();
 
+            $context = new CompileContext(
+                environment: $environment,
+                defaultConnection: is_string($defaultConn) && $defaultConn !== '' ? $defaultConn : 'sqlite',
+                connections: $connections !== [] ? $connections : ['sqlite'],
+                userModelFallback: is_string($userModel) ? $userModel : null,
+                allowUnsafe: $allowUnsafe,
+            );
+
+            foreach ($app->tagged(CompileContextContributor::class) as $contributor) {
+                if ($contributor instanceof CompileContextContributor) {
+                    $context = $contributor->contribute($context);
+                }
+            }
+
             return $app->make(SectionCompiler::class)->compile(
                 sections: $sections,
                 roots: $roots,
-                context: new CompileContext(
-                    environment: $environment,
-                    defaultConnection: is_string($defaultConn) && $defaultConn !== '' ? $defaultConn : 'sqlite',
-                    connections: $connections !== [] ? $connections : ['sqlite'],
-                    userModelFallback: is_string($userModel) ? $userModel : null,
-                    allowUnsafe: $allowUnsafe,
-                ),
+                context: $context,
             );
         });
     }

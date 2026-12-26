@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Packman\Doctor\Internal;
+namespace Packman\Doctor\Laravel;
 
 use Illuminate\Contracts\Container\Container;
 use LogicException;
@@ -12,7 +12,7 @@ use Packman\Doctor\Contracts\DoctorRegistryContract;
 use Packman\Doctor\Contracts\HealthCheck;
 
 #[Internal]
-final readonly class DoctorRegistry implements DoctorRegistryContract
+final readonly class ContainerDoctorRegistry implements DoctorRegistryContract
 {
     public const string TAG = 'packman.doctor_checks';
 
@@ -54,7 +54,7 @@ final readonly class DoctorRegistry implements DoctorRegistryContract
             return $checks;
         }
 
-        return array_values(array_filter($checks, static fn (DoctorCheck $check): bool => array_any($prefixes, fn ($prefix): bool => self::matches($check->key(), $prefix))));
+        return array_values(array_filter($checks, static fn (DoctorCheck $check): bool => array_any($prefixes, fn (string $prefix): bool => self::matches($check->key(), $prefix))));
     }
 
     /**

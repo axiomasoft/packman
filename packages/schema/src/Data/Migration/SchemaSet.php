@@ -34,7 +34,7 @@ final readonly class SchemaSet
         public array $prerequisiteSets = [],
     ) {
         if (preg_match('/\A[a-z0-9_.-]+\/[a-z0-9_.-]+\z/', $package) !== 1 || $path === '' || ! self::absolutePath($path) || $connection === ''
-            || preg_match('/\A[a-z0-9-]+\z/', $name) !== 1 || $version < 1 || ! in_array('pgsql', $drivers, true)
+            || preg_match('/\A[a-z0-9-]+\z/', $name) !== 1 || $version < 1 || ! self::validDrivers($drivers)
             || ($scope === SchemaScope::Dedicated) !== ($connection !== null)) {
             throw SchemaSetException::invalidSet($package.':'.$name);
         }
@@ -44,6 +44,19 @@ final readonly class SchemaSet
                 throw SchemaSetException::invalidPrerequisite($this->id(), 'expected a full package:set ID');
             }
         }
+    }
+
+    /** @param  list<string>  $drivers */
+    private static function validDrivers(array $drivers): bool
+    {
+        if ($drivers === []) {
+            return false;
+        }
+
+        return array_all(
+            $drivers,
+            static fn (string $driver): bool => preg_match('/\A[a-z][a-z0-9_-]*\z/', $driver) === 1,
+        );
     }
 
     public function id(): string

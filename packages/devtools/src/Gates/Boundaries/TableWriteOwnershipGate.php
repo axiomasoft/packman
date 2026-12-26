@@ -41,6 +41,12 @@ final readonly class TableWriteOwnershipGate implements QualityGate
         'axiomasoft/packman-modules',
     ];
 
+    /** @var list<string> */
+    private const array PROTECTED_TABLE_PREFIXES = [
+        'sys_',
+        'mod_',
+    ];
+
     private GateFileWalker $walker;
 
     public function __construct()
@@ -70,9 +76,11 @@ final readonly class TableWriteOwnershipGate implements QualityGate
         $tableOwners = is_array($context->config->gates['table_owners'] ?? null)
             ? $context->config->gates['table_owners']
             : [];
+        $systemOwnerPackages = $context->config->systemOwnerPackages() ?? self::SYSTEM_OWNER_PACKAGES;
+        $protectedPrefixes = $context->config->protectedTablePrefixes() ?? self::PROTECTED_TABLE_PREFIXES;
 
         foreach ($context->config->packages as $package) {
-            if ($package->devOnly || in_array($package->name, self::SYSTEM_OWNER_PACKAGES, true)) {
+            if ($package->devOnly || in_array($package->name, $systemOwnerPackages, true)) {
                 continue;
             }
 
@@ -103,7 +111,7 @@ final readonly class TableWriteOwnershipGate implements QualityGate
                         continue;
                     }
 
-                    if ($this->isProtectedSystemTable($tableName) && ($tableOwners[$tableName] ?? null) !== $package->name) {
+                    if ($this->isProtectedSystemTable($tableName, $protectedPrefixes) && ($tableOwners[$tableName] ?? null) !== $package->name) {
                         $violations[] = sprintf(
                             '[%s] Forbidden direct write ->%s() on protected system table "%s" in %s:%d.',
                             $package->name,
@@ -146,10 +154,13 @@ final readonly class TableWriteOwnershipGate implements QualityGate
         return null;
     }
 
-    private function isProtectedSystemTable(string $table): bool
+    /** @param  list<string>  $protectedPrefixes */
+    private function isProtectedSystemTable(string $table, array $protectedPrefixes): bool
     {
-        return $table === 'migrations'
-            || str_starts_with($table, 'sys_')
-            || str_starts_with($table, 'mod_');
+        if ($table === 'migrations') {
+            return true;
+        }
+
+        return array_any($protectedPrefixes, static fn (string $prefix): bool => str_starts_with($table, $prefix));
     }
 }

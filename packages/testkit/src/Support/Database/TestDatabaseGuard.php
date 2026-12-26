@@ -31,8 +31,19 @@ final class TestDatabaseGuard
     /** @var list<string> */
     private const array SAFE_LOCAL_HOSTS = ['127.0.0.1', 'localhost', '::1', 'postgres', 'pgsql', 'db', 'sqlite'];
 
-    public static function assertSafe(TestDatabaseIdentity $identity, ?bool $optInOverride = null): void
-    {
+    /** @var list<string> */
+    private const array DEFAULT_SAFE_SUFFIXES = ['_test', '_testing'];
+
+    /**
+     * @param  list<string>|null  $allowedHosts  additional or replacement local/safe hostnames
+     * @param  list<string>|null  $allowedSuffixes  accepted database name suffixes (defaults to `_test`, `_testing`)
+     */
+    public static function assertSafe(
+        TestDatabaseIdentity $identity,
+        ?bool $optInOverride = null,
+        ?array $allowedHosts = null,
+        ?array $allowedSuffixes = null,
+    ): void {
         $driver = strtolower(trim($identity->driver));
         $database = trim($identity->database);
         $lowerDatabase = strtolower($database);
@@ -54,22 +65,42 @@ final class TestDatabaseGuard
             throw UnsafeTestDatabaseException::refused($identity->driver, $identity->host, $identity->database, 'database name matches a production/staging pattern');
         }
 
-        $hasTestSuffix = str_ends_with($lowerDatabase, '_test') || str_ends_with($lowerDatabase, '_testing');
+        $suffixes = $allowedSuffixes !== null && $allowedSuffixes !== []
+            ? array_map(strtolower(...), $allowedSuffixes)
+            : self::DEFAULT_SAFE_SUFFIXES;
+        $hasTestSuffix = array_any($suffixes, static fn (string $suffix): bool => $suffix !== '' && str_ends_with($lowerDatabase, $suffix));
 
         if (! $hasTestSuffix) {
-            throw UnsafeTestDatabaseException::refused($identity->driver, $identity->host, $identity->database, 'database name must end with _test or _testing');
+            throw UnsafeTestDatabaseException::refused(
+                $identity->driver,
+                $identity->host,
+                $identity->database,
+                'database name must end with '.implode(' or ', $suffixes),
+            );
         }
+
+        $safeHosts = $allowedHosts !== null
+            ? array_map(static fn (string $h): string => strtolower(trim($h)), $allowedHosts)
+            : self::SAFE_LOCAL_HOSTS;
 
         $optIn = $optInOverride ?? DatabaseLaneEnvironment::destructiveOptIn();
 
-        if (! $optIn && $host !== '' && ! in_array($host, self::SAFE_LOCAL_HOSTS, true) && ! str_starts_with($host, '127.')) {
+        if (! $optIn && $host !== '' && ! in_array($host, $safeHosts, true) && ! str_starts_with($host, '127.')) {
             throw UnsafeTestDatabaseException::refused($identity->driver, $identity->host, $identity->database, 'non-local host requires explicit PACKMAN_TEST_DESTRUCTIVE_OPT_IN=1');
         }
     }
 
-    public static function assertDestructiveSafe(TestDatabaseIdentity $identity, ?bool $optInOverride = null): void
-    {
-        self::assertSafe($identity, $optInOverride);
+    /**
+     * @param  list<string>|null  $allowedHosts
+     * @param  list<string>|null  $allowedSuffixes
+     */
+    public static function assertDestructiveSafe(
+        TestDatabaseIdentity $identity,
+        ?bool $optInOverride = null,
+        ?array $allowedHosts = null,
+        ?array $allowedSuffixes = null,
+    ): void {
+        self::assertSafe($identity, $optInOverride, $allowedHosts, $allowedSuffixes);
 
         $driver = strtolower(trim($identity->driver));
         $database = trim($identity->database);

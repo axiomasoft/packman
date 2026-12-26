@@ -81,6 +81,9 @@ final class PackmanFilamentPlugin implements FilamentPanelPlugin
     /** @var list<string> */
     private array $abilities;
 
+    /** @var array<string, string> */
+    private array $abilityAliases;
+
     /** @var array{resources: list<string>, pages: list<string>, widgets: list<string>} */
     private array $exclude;
 
@@ -101,6 +104,7 @@ final class PackmanFilamentPlugin implements FilamentPanelPlugin
         $this->guardPanel = $options->guardPanel;
         $this->enforce = $options->enforce;
         $this->abilities = $options->abilities;
+        $this->abilityAliases = $options->abilityAliases;
         $this->exclude = $options->exclude;
         $this->persistentMiddleware = $options->persistentMiddleware;
     }
@@ -174,6 +178,30 @@ final class PackmanFilamentPlugin implements FilamentPanelPlugin
         }
 
         $this->abilities = array_values(array_unique($abilities));
+
+        return $this;
+    }
+
+    /**
+     * @param  array<string, string>  $aliases
+     */
+    public function abilityAliases(array $aliases): static
+    {
+        $normalized = [];
+
+        foreach ($aliases as $action => $ability) {
+            if (preg_match('/\A[a-z][a-z0-9]*(?:_[a-z0-9]+)*\z/', $action) !== 1) {
+                throw InvalidBindingStateException::invalidConfiguration('The action alias "'.$action.'" must be snake_case.');
+            }
+
+            if (preg_match('/\A[a-z][a-z0-9]*(?:_[a-z0-9]+)*\z/', $ability) !== 1) {
+                throw InvalidBindingStateException::invalidConfiguration('The target ability "'.$ability.'" must be snake_case.');
+            }
+
+            $normalized[$action] = $ability;
+        }
+
+        $this->abilityAliases = $normalized;
 
         return $this;
     }
@@ -280,6 +308,14 @@ final class PackmanFilamentPlugin implements FilamentPanelPlugin
     public function getAbilities(): array
     {
         return $this->abilities;
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    public function getAbilityAliases(): array
+    {
+        return $this->abilityAliases;
     }
 
     /**

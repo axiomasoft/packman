@@ -11,6 +11,7 @@ use Packman\Attributes\Internal;
 use Packman\Panels\Builder\Panel;
 use Packman\Panels\Builder\PanelBuilder;
 use Packman\Panels\Builder\PanelProvider;
+use Packman\Panels\Contracts\Registry\FreezablePanelRegistry;
 use Packman\Panels\Contracts\Registry\PanelRegistry;
 use Packman\Panels\Data\Admission\PermissionDefinition;
 use Packman\Panels\Exceptions\Definition\DefinitionException;
@@ -24,7 +25,7 @@ use ReflectionEnum;
  * Collects panel providers and adjustments during boot, then compiles every panel and its catalog atomically and freezes.
  */
 #[Internal]
-final class PanelRegistryImpl implements PanelRegistry
+final class PanelRegistryImpl implements FreezablePanelRegistry, PanelRegistry
 {
     private const string ID_PATTERN = '/\A[a-z0-9][a-z0-9-]{0,63}\z/';
 

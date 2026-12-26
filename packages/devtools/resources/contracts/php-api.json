@@ -840,6 +840,24 @@
                             "optional": true,
                             "default": "null",
                             "flags": 0
+                        },
+                        {
+                            "name": "extraCommands",
+                            "type": "array",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "[]",
+                            "flags": 0
+                        },
+                        {
+                            "name": "gateRunner",
+                            "type": "?Packman\\DevTools\\Gates\\Runner\\GateRunner",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "null",
+                            "flags": 0
                         }
                     ],
                     "return": "Symfony\\Component\\Console\\Application",
@@ -921,6 +939,91 @@
                         }
                     ],
                     "return": "Packman\\DevTools\\Data\\Gates\\GateResult",
+                    "doc": []
+                }
+            },
+            "properties": {},
+            "constants": [],
+            "enum_backing": null,
+            "enum_cases": [],
+            "spi_kind": "implement"
+        },
+        "Packman\\DevTools\\Contracts\\Scaffold\\ScaffoldProfile": {
+            "kind": "interface",
+            "layer": "spi",
+            "since": "1.1",
+            "final": false,
+            "readonly": false,
+            "abstract": false,
+            "extends": [],
+            "implements": [],
+            "uses": [],
+            "doc": [],
+            "methods": {
+                "descriptor": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [],
+                    "return": "Packman\\DevTools\\Scaffold\\ProfileDescriptor",
+                    "doc": []
+                },
+                "files": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [
+                        {
+                            "name": "place",
+                            "type": "Packman\\DevTools\\Scaffold\\Place",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "flags": 0
+                        },
+                        {
+                            "name": "stubs",
+                            "type": "Packman\\DevTools\\Scaffold\\StubStore",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "flags": 0
+                        },
+                        {
+                            "name": "variables",
+                            "type": "array",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "flags": 0
+                        },
+                        {
+                            "name": "overwrite",
+                            "type": "bool",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "false",
+                            "flags": 0
+                        },
+                        {
+                            "name": "minimal",
+                            "type": "bool",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "false",
+                            "flags": 0
+                        }
+                    ],
+                    "return": "array",
                     "doc": []
                 }
             },
@@ -1517,9 +1620,48 @@
                             "optional": false,
                             "default": null,
                             "flags": 1
+                        },
+                        {
+                            "name": "scaffold",
+                            "type": "array",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "[]",
+                            "flags": 1
                         }
                     ],
                     "return": null,
+                    "doc": []
+                },
+                "configCompositionExemptSegments": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [],
+                    "return": "array",
+                    "doc": []
+                },
+                "customGateClasses": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [],
+                    "return": "array",
+                    "doc": []
+                },
+                "disabledGateIds": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [],
+                    "return": "array",
                     "doc": []
                 },
                 "disallowInternalCrossImports": {
@@ -1579,6 +1721,26 @@
                             "flags": 0
                         }
                     ],
+                    "return": "?array",
+                    "doc": []
+                },
+                "protectedTablePrefixes": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [],
+                    "return": "?array",
+                    "doc": []
+                },
+                "systemOwnerPackages": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [],
                     "return": "?array",
                     "doc": []
                 }
@@ -3717,6 +3879,15 @@
                             "optional": true,
                             "default": "[]",
                             "flags": 0
+                        },
+                        {
+                            "name": "skipIds",
+                            "type": "array",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "[]",
+                            "flags": 0
                         }
                     ],
                     "return": "array",
@@ -4465,6 +4636,24 @@
                             "optional": true,
                             "default": "null",
                             "flags": 0
+                        },
+                        {
+                            "name": "customProfiles",
+                            "type": "array",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "[]",
+                            "flags": 0
+                        },
+                        {
+                            "name": "migrationTimestamp",
+                            "type": "?string",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "null",
+                            "flags": 0
                         }
                     ],
                     "return": null,
@@ -4595,6 +4784,16 @@
                     "return": "array",
                     "doc": []
                 },
+                "profiles": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [],
+                    "return": "array",
+                    "doc": []
+                },
                 "relative": {
                     "visibility": "public",
                     "static": true,
@@ -4650,6 +4849,12 @@
                 {
                     "name": "PROFILES",
                     "type": "array",
+                    "visibility": "public",
+                    "final": false
+                },
+                {
+                    "name": "DEFAULT_MIGRATION_TIMESTAMP",
+                    "type": "string",
                     "visibility": "public",
                     "final": false
                 }
@@ -4864,6 +5069,42 @@
                             "optional": true,
                             "default": "'packages'",
                             "flags": 0
+                        },
+                        {
+                            "name": "vendorNamespaces",
+                            "type": "array",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "self::DEFAULT_VENDOR_NAMESPACES",
+                            "flags": 0
+                        },
+                        {
+                            "name": "namespaceOverride",
+                            "type": "?string",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "null",
+                            "flags": 0
+                        },
+                        {
+                            "name": "tablePrefixOverride",
+                            "type": "?string",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "null",
+                            "flags": 0
+                        },
+                        {
+                            "name": "defaultVendor",
+                            "type": "string",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "'axiomasoft'",
+                            "flags": 0
                         }
                     ],
                     "return": "self",
@@ -4891,7 +5132,14 @@
                 }
             },
             "properties": {},
-            "constants": [],
+            "constants": [
+                {
+                    "name": "DEFAULT_VENDOR_NAMESPACES",
+                    "type": "array",
+                    "visibility": "public",
+                    "final": false
+                }
+            ],
             "enum_backing": null,
             "enum_cases": []
         },
@@ -5236,7 +5484,16 @@
                             "variadic": false,
                             "optional": false,
                             "default": null,
-                            "flags": 4
+                            "flags": 0
+                        },
+                        {
+                            "name": "fallbackRoots",
+                            "type": "array",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "[]",
+                            "flags": 0
                         }
                     ],
                     "return": null,
@@ -5250,6 +5507,26 @@
                     "by_reference": false,
                     "parameters": [],
                     "return": "string",
+                    "doc": []
+                },
+                "exists": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [
+                        {
+                            "name": "stubRelativePath",
+                            "type": "string",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "flags": 0
+                        }
+                    ],
+                    "return": "bool",
                     "doc": []
                 },
                 "imports": {
@@ -5270,6 +5547,26 @@
                         }
                     ],
                     "return": "string",
+                    "doc": []
+                },
+                "layered": {
+                    "visibility": "public",
+                    "static": true,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [
+                        {
+                            "name": "roots",
+                            "type": "string",
+                            "by_reference": false,
+                            "variadic": true,
+                            "optional": false,
+                            "default": null,
+                            "flags": 0
+                        }
+                    ],
+                    "return": "self",
                     "doc": []
                 },
                 "render": {

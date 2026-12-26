@@ -23,6 +23,14 @@ trait RefreshesDatabaseForSchemaVariant
         DB::purge($connection);
     }
 
+    protected function resetSqliteMemoryDatabase(string $connection = 'sqlite'): void
+    {
+        ResolvedDatabaseConnection::assertDestructiveSafe($connection, requiredDriver: 'sqlite');
+
+        DB::purge($connection);
+        DB::reconnect($connection);
+    }
+
     protected function assertConnectionGuarded(string $driver, string $database, string $host = '127.0.0.1'): void
     {
         TestDatabaseGuard::assertSafe(new TestDatabaseIdentity(
