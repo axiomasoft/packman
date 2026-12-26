@@ -7,7 +7,7 @@ namespace Packman\Modules\Internal\Entities;
 use Closure;
 use Packman\Attributes\Internal;
 use Packman\Context\Contracts\ContextScopeInterface;
-use Packman\Modules\Contracts\Entities\EntityRegistry;
+use Packman\Modules\Contracts\Entities\MutableEntityRegistry;
 use Packman\Modules\Data\Entities\EntityDefinition;
 use Packman\Modules\Enums\Entities\Capability;
 use Packman\Modules\Exceptions\Entities\EntityNotFound;
@@ -20,7 +20,7 @@ use Packman\Modules\Exceptions\Entities\RegistryFrozen;
  * once RegistryCompiler exists.
  */
 #[Internal]
-final class InMemoryEntityRegistry implements EntityRegistry
+final class InMemoryEntityRegistry implements MutableEntityRegistry
 {
     private bool $frozen = false;
 

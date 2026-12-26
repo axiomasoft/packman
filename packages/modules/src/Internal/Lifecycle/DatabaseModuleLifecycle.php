@@ -19,6 +19,7 @@ use Packman\Context\Contracts\ContextScopeInterface;
 use Packman\Context\Exceptions\ScopeUnavailableException;
 use Packman\Features\Contracts\FeatureFlagsInterface;
 use Packman\Modules\Contracts\Definition\ModuleDiscovery;
+use Packman\Modules\Contracts\Lifecycle\LifecycleLockStrategy;
 use Packman\Modules\Contracts\Lifecycle\ModuleActivationGate;
 use Packman\Modules\Contracts\Lifecycle\ModuleLifecycle;
 use Packman\Modules\Contracts\Lifecycle\RecordsRegistrar;
@@ -83,6 +84,8 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
 
     private ModuleMigrationRunner $migrationRunner;
 
+    private LifecycleLockStrategy $lockStrategy;
+
     /**
      * @param  array<string, string>  $codeVersions
      * @param  array<string, string>  $migrationPaths
@@ -108,10 +111,17 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
         private string $recordsTable = self::RECORDS_TABLE,
         private string $lifecycleLogTable = self::LOG_TABLE,
         private string $ddlMode = self::DDL_MODE_RUNTIME,
+        ?LifecycleLockStrategy $lockStrategy = null,
+        private string $defaultEdition = 'standard',
     ) {
         if (! in_array($this->ddlMode, [self::DDL_MODE_RUNTIME, self::DDL_MODE_SCHEMA_SET_MANAGED], true)) {
             throw new InvalidArgumentException(sprintf('Unsupported ddl_mode [%s].', $this->ddlMode));
         }
+
+        $this->lockStrategy = $lockStrategy ?? new PortableLifecycleLockStrategy(
+            modulesTable: $this->modulesTable,
+            ddlMode: $this->ddlMode,
+        );
 
         $this->schemaPurger = new ModuleSchemaPurger(
             connections: $this->connections,
@@ -156,12 +166,14 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
         return $this->clock->now()->format('Y-m-d H:i:s.u');
     }
 
-    public function enable(string $module, string $edition = 'standard', bool $cascade = false): void
+    public function enable(string $module, ?string $edition = null, bool $cascade = false): void
     {
+        $effectiveEdition = $edition ?? $this->defaultEdition;
         $compiled = $this->registry->get($module); // ModuleNotFound if not a deployed module
         $tenant = $this->requireTenantContext();
 
-        $this->db()->transaction(function () use ($module, $edition, $cascade, $tenant, $compiled): void {
+        $this->db()->transaction(function () use ($module, $effectiveEdition, $cascade, $tenant, $compiled): void {
+            $edition = $effectiveEdition;
             $this->lock($module);
 
             $current = $this->currentRow($module);
@@ -434,7 +446,7 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
         $codeVersion = $this->codeVersion($module);
 
         if ($current === null) {
-            return new ModuleStatus(name: $module, state: ModuleState::Available, codeVersion: $codeVersion, dbVersion: null, pendingUpgrade: false, edition: 'standard');
+            return new ModuleStatus(name: $module, state: ModuleState::Available, codeVersion: $codeVersion, dbVersion: null, pendingUpgrade: false, edition: $this->defaultEdition);
         }
 
         return new ModuleStatus(
@@ -451,8 +463,7 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
 
     private function lock(string $module): void
     {
-        $this->db()->statement('select pg_advisory_xact_lock(hashtext(?))', [$this->lockKey]);
-        $this->db()->statement('select pg_advisory_xact_lock(hashtext(?))', [$module]);
+        $this->lockStrategy->acquire($this->db(), $this->lockKey, $module);
     }
 
     private function currentRow(string $module): ?ModuleRow

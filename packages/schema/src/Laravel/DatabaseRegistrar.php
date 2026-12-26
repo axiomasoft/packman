@@ -15,7 +15,6 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Facade;
 use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
-use Packman\Config\Data\TablePrefix;
 use Packman\Foundation\Contracts\PackageRegistrar;
 use Packman\Schema\Contracts\Compiler\SchemaOwnership;
 use Packman\Schema\Contracts\Migration\ModuleMigrationBoundary;
@@ -27,6 +26,7 @@ use Packman\Schema\Exceptions\SchemaSetException;
 use Packman\Schema\Internal\Commands\MigrateSchemaCommand;
 use Packman\Schema\Internal\Commands\SchemaStatusCommand;
 use Packman\Schema\Internal\Compiler\ScopedOwnershipRegistry;
+use Packman\Schema\Internal\Configuration\SchemaOptions;
 use Packman\Schema\Internal\Migration\DefaultSchemaMigrator;
 use Packman\Schema\Internal\Migration\TaggedSchemaSets;
 use ReflectionClass;
@@ -36,35 +36,23 @@ final class DatabaseRegistrar implements PackageRegistrar
 {
     public function register(Application $app): void
     {
+        $app->singletonIf(SchemaOptions::class, static fn (Application $app): SchemaOptions => self::resolveOptions($app));
         $app->singletonIf(SchemaOwnership::class, static fn (): SchemaOwnership => new ScopedOwnershipRegistry);
 
-        $app->singleton(TableNames::class, static function (Application $app): TableNames {
-            $prefix = 'pmn_';
-            $connection = null;
-
-            if ($app->bound(Repository::class)) {
-                $config = $app->make(Repository::class);
-                $configuredPrefix = $config->get('packman.schema.table_prefix');
-
-                if ($configuredPrefix !== null) {
-                    $prefix = TablePrefix::fromArrayValue($configuredPrefix, 'packman.schema.table_prefix')->value();
-                }
-
-                $configuredConnection = $config->get('packman.schema.connection');
-                $connection = is_string($configuredConnection) && $configuredConnection !== '' ? $configuredConnection : null;
-            }
+        $app->singletonIf(TableNames::class, static function (Application $app): TableNames {
+            $options = $app->make(SchemaOptions::class);
 
             return new TableNames(
-                prefix: $prefix,
-                ownership: SchemaExtensions::ownershipFor($app->make(SchemaOwnership::class), $prefix),
+                prefix: $options->tablePrefix,
+                ownership: SchemaExtensions::ownershipFor($app->make(SchemaOwnership::class), $options->tablePrefix),
                 connections: $app->make('db'),
-                connection: $connection,
+                connection: $options->connection,
             );
         });
 
-        $app->singleton(SchemaSets::class, static fn (Application $app): SchemaSets => self::schemaSets($app));
+        $app->singletonIf(SchemaSets::class, static fn (Application $app): SchemaSets => self::schemaSets($app));
 
-        $app->singleton(SchemaMigrator::class, static function (Application $app): SchemaMigrator {
+        $app->singletonIf(SchemaMigrator::class, static function (Application $app): SchemaMigrator {
             $moduleMigrations = null;
 
             if ($app->bound(ModuleMigrationBoundary::class)) {
@@ -74,13 +62,7 @@ final class DatabaseRegistrar implements PackageRegistrar
                 };
             }
 
-            $prerequisiteSetId = 'axiomasoft/packman-modules:tenant';
-
-            if ($app->bound(Repository::class)) {
-                $configured = $app->make(Repository::class)->get('packman.schema.module_prerequisite_set', $prerequisiteSetId);
-                $prerequisiteSetId = is_string($configured) && $configured !== '' ? $configured : null;
-            }
-
+            $options = $app->make(SchemaOptions::class);
             $db = $app->make('db');
 
             return new DefaultSchemaMigrator(
@@ -88,12 +70,28 @@ final class DatabaseRegistrar implements PackageRegistrar
                 migrator: $app->make('migrator'),
                 db: $db,
                 moduleMigrations: $moduleMigrations,
-                prerequisiteSetId: $prerequisiteSetId,
+                prerequisiteSetId: $options->modulePrerequisiteSet,
                 isActiveHost: static fn (): bool => Container::getInstance() === $app
                     && Facade::getFacadeApplication() === $app
                     && DB::getFacadeRoot() === $db,
+                prerequisiteTable: $options->modulePrerequisiteTable,
+                baselinePattern: $options->baselinePattern,
+                container: $app instanceof Container ? $app : null,
             );
         });
+    }
+
+    private static function resolveOptions(Application $app): SchemaOptions
+    {
+        if (! $app->bound(Repository::class)) {
+            return SchemaOptions::fromArray([]);
+        }
+
+        $config = $app->make(Repository::class);
+        $primary = (array) $config->get('packman-schema', []);
+        $scoped = (array) $config->get('packman.schema', []);
+
+        return SchemaOptions::fromArray(array_replace_recursive($primary, $scoped));
     }
 
     public function boot(Application $app): void

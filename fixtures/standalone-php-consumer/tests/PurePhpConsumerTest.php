@@ -12,21 +12,26 @@ use Fixture\StandalonePhp\ConsumerPayloadException;
 use Fixture\StandalonePhp\ConsumerProblemDefinitions;
 use Fixture\StandalonePhp\ConsumerSettings;
 use Fixture\StandalonePhp\ConsumerSynchronizedEvent;
+use Packman\Config\ConfigCompiler;
+use Packman\Config\ConfigDefinitionsCache;
 use Packman\Config\Data\CompileContext;
 use Packman\Config\Exceptions\InvalidConfiguration;
-use Packman\Config\Internal\ConfigSections;
-use Packman\Config\Internal\SectionCompiler;
 use Packman\Context\Contracts\ActorResolverInterface;
 use Packman\Context\Contracts\ContextResolverInterface;
 use Packman\Context\Contracts\ContextScopeInterface;
 use Packman\Context\Data\ActorRef;
 use Packman\Context\Data\ScopeRef;
 use Packman\Context\Exceptions\ScopeUnavailableException;
+use Packman\Doctor\Contracts\DoctorCheck;
+use Packman\Doctor\Data\DoctorContext;
+use Packman\Doctor\Data\DoctorFinding;
+use Packman\Doctor\Doctor;
+use Packman\Doctor\Enums\CheckStatus;
+use Packman\Doctor\InMemoryDoctorRegistry;
+use Packman\Errors\Data\ProblemSource;
 use Packman\Errors\Enums\CoreErrorCode;
 use Packman\Errors\Enums\ErrorCategory;
-use Packman\Errors\Internal\CompiledProblemRegistry;
-use Packman\Errors\Internal\PackageProblemDefinitions;
-use Packman\Errors\Internal\ProblemContribution;
+use Packman\Errors\ProblemCatalog;
 use Packman\Extensions\ExtensionInspector;
 use PHPUnit\Framework\TestCase;
 
@@ -63,16 +68,17 @@ final class PurePhpConsumerTest extends TestCase
         self::assertFalse(interface_exists('Illuminate\\Contracts\\Foundation\\Application'));
     }
 
-    public function test_errors_context_events_and_extensions_work_in_pure_php(): void
+    public function test_errors_context_events_extensions_and_doctor_work_in_pure_php(): void
     {
-        // Errors: CompiledProblemRegistry + CodedException
-        $registry = new CompiledProblemRegistry([
-            new ProblemContribution('packman', new PackageProblemDefinitions, 'axiomasoft/packman'),
-            new ProblemContribution('consumer', new ConsumerProblemDefinitions, 'fixture/standalone-php-consumer'),
+        // Errors: ProblemCatalog + ProblemSource + CodedException (zero Internal\ imports)
+        $registry = ProblemCatalog::compile([
+            ProblemCatalog::coreSource(),
+            new ProblemSource('consumer', new ConsumerProblemDefinitions, 'fixture/standalone-php-consumer'),
         ]);
 
         self::assertSame(422, $registry->get(ConsumerErrorCode::InvalidPayload)->defaultStatus);
         self::assertSame('axiomasoft/packman', $registry->owner(CoreErrorCode::InvalidConfiguration));
+        self::assertSame('fixture/standalone-php-consumer', $registry->owner(ConsumerErrorCode::InvalidPayload));
 
         $exception = new ConsumerPayloadException('email');
         $descriptor = $exception->errorDescriptor();
@@ -121,9 +127,37 @@ final class PurePhpConsumerTest extends TestCase
         self::assertSame('consumer', $facetProfile->configRoot);
         self::assertSame(ConsumerOptions::class, $facetProfile->optionsClass);
         self::assertSame(ConsumerConfigSection::class, $facetProfile->configSectionClass);
+
+        // Doctor: InMemoryDoctorRegistry + Doctor in pure PHP
+        $check = new class implements DoctorCheck
+        {
+            public function key(): string
+            {
+                return 'consumer.runtime.ok';
+            }
+
+            public function title(): string
+            {
+                return 'Consumer runtime check';
+            }
+
+            public function run(DoctorContext $context): array
+            {
+                return [DoctorFinding::ok('consumer.runtime.healthy', 'Pure PHP check passed.')];
+            }
+        };
+
+        $doctorRegistry = new InMemoryDoctorRegistry([$check]);
+        $doctor = new Doctor($doctorRegistry);
+        $report = $doctor->run(new DoctorContext);
+
+        self::assertSame(0, $report->exitCode());
+        self::assertCount(1, $report->checks);
+        self::assertSame(CheckStatus::Ok, $report->checks[0]->status);
+        self::assertSame('consumer.runtime.ok', $report->checks[0]->key);
     }
 
-    public function test_config_options_sections_and_section_compiler_work_in_pure_php(): void
+    public function test_config_options_compiler_and_definitions_cache_work_in_pure_php(): void
     {
         $options = ConsumerOptions::fromArray([
             'table_prefix' => 'csm_',
@@ -136,13 +170,7 @@ final class PurePhpConsumerTest extends TestCase
         self::assertSame('top-secret-token', $options->apiToken->reveal());
         self::assertSame(45, $options->timeoutSeconds);
 
-        $sections = new ConfigSections;
-        $sections->own('consumer', static function (array $config): void {
-            ConsumerOptions::fromArray($config);
-        });
-        $sections->assertKnownKeys(['consumer' => ['table_prefix' => 'csm_', 'api_token' => 'x', 'timeout_seconds' => 10]]);
-
-        $compiler = new SectionCompiler;
+        $compiler = new ConfigCompiler;
         $context = new CompileContext('testing', 'sqlite', ['sqlite'], null, false);
         $compiled = $compiler->compile(
             [new ConsumerConfigSection],
@@ -154,6 +182,25 @@ final class PurePhpConsumerTest extends TestCase
         $settings = $compiled->get(ConsumerSettings::class);
         self::assertSame('https://pure.test', $settings->endpoint);
         self::assertSame(2, $settings->retries);
+
+        $cacheFile = sys_get_temp_dir().'/packman-pure-php-cache-'.bin2hex(random_bytes(8)).'.php';
+
+        try {
+            $cache = new ConfigDefinitionsCache($cacheFile, packagePrefixes: ['axiomasoft/packman', 'fixture/']);
+            $fingerprint = $cache->computeFingerprint(
+                ['consumer' => ['endpoint' => 'https://pure.test', 'retries' => 2]],
+                [ConsumerConfigSection::class],
+                $context,
+            );
+            $cache->write($settings, $fingerprint);
+            $restored = $cache->read($fingerprint);
+
+            self::assertInstanceOf(ConsumerSettings::class, $restored);
+            self::assertSame('https://pure.test', $restored->endpoint);
+            self::assertSame(2, $restored->retries);
+        } finally {
+            @unlink($cacheFile);
+        }
 
         $this->expectException(InvalidConfiguration::class);
         $this->expectExceptionMessage('did you mean "endpoint"');

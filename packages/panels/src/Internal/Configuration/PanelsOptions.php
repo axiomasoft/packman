@@ -15,8 +15,23 @@ use Packman\Config\Laravel\ConfigurationValidator;
 #[Internal]
 final readonly class PanelsOptions implements OptionsFactory
 {
+    /** @var array{max_presentation_keys: int, max_presentation_depth: int, max_presentation_key_bytes: int, max_presentation_string_bytes: int, max_filter_depth: int, max_filter_nodes: int, max_columns: int, max_sorts: int, max_in_values: int, max_payload_bytes: int} */
+    public const array DEFAULT_VIEW_LIMITS = [
+        'max_presentation_keys' => 50,
+        'max_presentation_depth' => 3,
+        'max_presentation_key_bytes' => 128,
+        'max_presentation_string_bytes' => 4_096,
+        'max_filter_depth' => 4,
+        'max_filter_nodes' => 50,
+        'max_columns' => 50,
+        'max_sorts' => 5,
+        'max_in_values' => 100,
+        'max_payload_bytes' => 65_536,
+    ];
+
     /**
      * @param  array<string, bool|int|string|null>  $defaults
+     * @param  array{max_presentation_keys: int, max_presentation_depth: int, max_presentation_key_bytes: int, max_presentation_string_bytes: int, max_filter_depth: int, max_filter_nodes: int, max_columns: int, max_sorts: int, max_in_values: int, max_payload_bytes: int}  $viewLimits
      */
     public function __construct(
         public string $providerTag = 'packman.panels.providers',
@@ -24,6 +39,7 @@ final readonly class PanelsOptions implements OptionsFactory
         public string $viewsTable = 'sys_saved_views',
         public string $scopesTable = 'sys_saved_view_scopes',
         public array $defaults = [],
+        public array $viewLimits = self::DEFAULT_VIEW_LIMITS,
     ) {}
 
     /** @param array<array-key, mixed> $config */
@@ -67,6 +83,7 @@ final readonly class PanelsOptions implements OptionsFactory
             $scopesTable = 'sys_saved_view_scopes';
         }
 
+        $viewLimits = self::extractViewLimits($views['limits'] ?? [], $violations);
         $defaults = self::extractDefaults($config['defaults'] ?? [], $violations);
 
         $violations->failIfAny();
@@ -77,7 +94,39 @@ final readonly class PanelsOptions implements OptionsFactory
             viewsTable: $viewsTable,
             scopesTable: $scopesTable,
             defaults: $defaults,
+            viewLimits: $viewLimits,
         );
+    }
+
+    /**
+     * @return array{max_presentation_keys: int, max_presentation_depth: int, max_presentation_key_bytes: int, max_presentation_string_bytes: int, max_filter_depth: int, max_filter_nodes: int, max_columns: int, max_sorts: int, max_in_values: int, max_payload_bytes: int}
+     */
+    private static function extractViewLimits(mixed $raw, ConfigurationValidator $violations): array
+    {
+        $limits = self::DEFAULT_VIEW_LIMITS;
+
+        if (! is_array($raw)) {
+            $violations->add(path: 'views.limits', message: 'must be an array');
+
+            return $limits;
+        }
+
+        foreach (self::DEFAULT_VIEW_LIMITS as $key => $default) {
+            if (! array_key_exists($key, $raw)) {
+                continue;
+            }
+
+            $value = $raw[$key];
+
+            if (is_int($value) && $value >= 1) {
+                $limits[$key] = $value;
+            } else {
+                $violations->add(path: 'views.limits.'.$key, message: 'must be a positive integer');
+                $limits[$key] = $default;
+            }
+        }
+
+        return $limits;
     }
 
     /**

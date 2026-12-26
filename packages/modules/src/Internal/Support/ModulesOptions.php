@@ -8,6 +8,7 @@ use Override;
 use Packman\Attributes\Internal;
 use Packman\Config\Contracts\OptionsFactory;
 use Packman\Config\Laravel\ConfigurationValidator;
+use Packman\Modules\Contracts\Definition\ModuleDefinition;
 use Packman\Modules\Contracts\Definition\ModuleDiscovery;
 
 /** @internal Package composition type. */
@@ -17,6 +18,7 @@ final readonly class ModulesOptions implements OptionsFactory
     /**
      * @param  list<string>  $packageTypes
      * @param  list<list<string>>  $extraKeys
+     * @param  list<class-string<ModuleDefinition>>  $localModules
      */
     public function __construct(
         public ?string $connection = null,
@@ -35,6 +37,9 @@ final readonly class ModulesOptions implements OptionsFactory
         public string $registrySchema = 'packman-registry/1',
         public string $compileCommand = 'modules:compile',
         public string $ddlMode = 'runtime_ddl',
+        public string $installedJsonPath = 'vendor/composer/installed.json',
+        public array $localModules = [],
+        public string $defaultEdition = 'standard',
     ) {}
 
     /** @param  array<array-key, mixed>  $config */
@@ -61,7 +66,25 @@ final readonly class ModulesOptions implements OptionsFactory
             value: $config['extra_keys'] ?? ModuleDiscovery::DEFAULT_EXTRA_KEYS,
         );
 
-        $cachePath = self::cachePath(violations: $violations, path: 'cache_path', value: $config['cache_path'] ?? 'bootstrap/cache/modules.php');
+        $installedJsonPath = self::safeRelativePath(
+            violations: $violations,
+            path: 'installed_json_path',
+            value: $config['installed_json_path'] ?? 'vendor/composer/installed.json',
+            default: 'vendor/composer/installed.json',
+        );
+        $localModules = self::localModules(
+            violations: $violations,
+            path: 'local_modules',
+            value: $config['local_modules'] ?? [],
+        );
+        $defaultEdition = self::nonEmpty(violations: $violations, path: 'default_edition', value: $config['default_edition'] ?? 'standard');
+
+        $cachePath = self::safeRelativePath(
+            violations: $violations,
+            path: 'cache_path',
+            value: $config['cache_path'] ?? 'bootstrap/cache/modules.php',
+            default: 'bootstrap/cache/modules.php',
+        );
         $lockKey = self::nonEmpty(violations: $violations, path: 'lock_key', value: $config['lock_key'] ?? 'modules:lifecycle-graph');
         $compilerPackage = self::nonEmpty(violations: $violations, path: 'compiler_package', value: $config['compiler_package'] ?? 'axiomasoft/packman-modules');
 
@@ -93,6 +116,9 @@ final readonly class ModulesOptions implements OptionsFactory
             registrySchema: $registrySchema,
             compileCommand: $compileCommand,
             ddlMode: $ddlMode,
+            installedJsonPath: $installedJsonPath,
+            localModules: $localModules,
+            defaultEdition: $defaultEdition,
         );
     }
 
@@ -107,12 +133,12 @@ final readonly class ModulesOptions implements OptionsFactory
         return 'runtime_ddl';
     }
 
-    private static function cachePath(ConfigurationValidator $violations, string $path, mixed $value): string
+    private static function safeRelativePath(ConfigurationValidator $violations, string $path, mixed $value, string $default): string
     {
         if (! is_string($value) || $value === '' || str_contains($value, "\0")) {
             $violations->add(path: $path, message: 'must be a non-empty path without null bytes');
 
-            return 'bootstrap/cache/modules.php';
+            return $default;
         }
 
         $split = preg_split('/[\/\\\\]+/', $value);
@@ -121,10 +147,34 @@ final readonly class ModulesOptions implements OptionsFactory
         if (in_array('..', $segments, true)) {
             $violations->add(path: $path, message: 'must not contain ".." path traversal segments');
 
-            return 'bootstrap/cache/modules.php';
+            return $default;
         }
 
         return $value;
+    }
+
+    /** @return list<class-string<ModuleDefinition>> */
+    private static function localModules(ConfigurationValidator $violations, string $path, mixed $value): array
+    {
+        if (! is_array($value) || ! array_is_list($value)) {
+            $violations->add(path: $path, message: 'must be a list of ModuleDefinition class names');
+
+            return [];
+        }
+
+        $classes = [];
+
+        foreach ($value as $index => $item) {
+            if (! is_string($item) || $item === '' || ! is_subclass_of($item, ModuleDefinition::class)) {
+                $violations->add(path: "{$path}.{$index}", message: 'must be a class-string implementing '.ModuleDefinition::class);
+
+                continue;
+            }
+
+            $classes[] = $item;
+        }
+
+        return array_values(array_unique($classes));
     }
 
     private static function tableName(ConfigurationValidator $violations, string $path, mixed $value, string $default): string

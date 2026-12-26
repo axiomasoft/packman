@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Packman\Plugins\Internal\Graph;
 
+use Closure;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Container\Container;
@@ -13,7 +14,6 @@ use Packman\Plugins\Contracts\Registry\ExtensionPlugin;
 use Packman\Plugins\Contracts\Registry\PluginActivationGate;
 use Packman\Plugins\Exceptions\Registry\RegistryFrozenException;
 use Packman\Plugins\Internal\Contributions\FrozenContributions;
-use ReflectionProperty;
 
 /** Collects built-in plugin classes until compilation, then freezes. */
 #[Internal]
@@ -344,19 +344,18 @@ final class PluginCatalog
             return null;
         }
 
-        /** @var ReflectionProperty|null $property */
-        static $property = null;
-        $property ??= new ReflectionProperty(IlluminateContainer::class, 'tags');
+        /** @var Closure(string): array<mixed> $readTags */
+        $readTags = Closure::bind(
+            fn (string $key): array => is_array($this->tags[$key] ?? null) ? $this->tags[$key] : [],
+            $container,
+            IlluminateContainer::class,
+        );
 
-        $tags = $property->getValue($container);
-
-        if (! is_array($tags) || ! isset($tags[$tag]) || ! is_array($tags[$tag])) {
-            return [];
-        }
+        $tagEntries = $readTags($tag);
 
         $result = [];
 
-        foreach ($tags[$tag] as $abstract) {
+        foreach ($tagEntries as $abstract) {
             if (is_string($abstract) && $abstract !== '') {
                 $result[] = $abstract;
             }

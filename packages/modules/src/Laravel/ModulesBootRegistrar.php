@@ -13,15 +13,16 @@ use Illuminate\Queue\Events\JobProcessing;
 use Override;
 use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
+use Packman\Config\Laravel\RuntimeConfigGate;
 use Packman\Foundation\Contracts\PackageRegistrar;
 use Packman\Modules\Contracts\Entities\EntityRegistry;
 use Packman\Modules\Contracts\Entities\EntityRegistryHook;
+use Packman\Modules\Contracts\Entities\MutableEntityRegistry;
+use Packman\Modules\Contracts\Registry\FlushableModuleRegistry;
 use Packman\Modules\Contracts\Registry\ModuleRegistry;
 use Packman\Modules\Internal\Commands\CompileModulesCommand;
 use Packman\Modules\Internal\Commands\ExplainModuleCommand;
 use Packman\Modules\Internal\Commands\RepairModuleCommand;
-use Packman\Modules\Internal\Entities\InMemoryEntityRegistry;
-use Packman\Modules\Internal\Registry\CompiledModuleRegistry;
 use Packman\Modules\Internal\Support\ModulesOptions;
 
 #[Spi(kind: SpiKind::Call, since: '1.0')]
@@ -33,6 +34,10 @@ final class ModulesBootRegistrar implements PackageRegistrar
     #[Override]
     public function boot(Application $app): void
     {
+        if (class_exists(RuntimeConfigGate::class)) {
+            RuntimeConfigGate::allowBuildCommand($app, $app->make(ModulesOptions::class)->compileCommand);
+        }
+
         if ($app->runningInConsole()) {
             $app->make(Dispatcher::class)->listen(ArtisanStarting::class, self::registerCommands(...));
         }
@@ -58,7 +63,7 @@ final class ModulesBootRegistrar implements PackageRegistrar
     {
         $registry = self::moduleRegistry($app);
 
-        if ($registry instanceof CompiledModuleRegistry) {
+        if ($registry instanceof FlushableModuleRegistry) {
             $registry->flush();
         }
     }
@@ -68,20 +73,27 @@ final class ModulesBootRegistrar implements PackageRegistrar
         return $app->make(ModuleRegistry::class);
     }
 
+    private static function entityRegistry(Application $app): EntityRegistry
+    {
+        return $app->make(EntityRegistry::class);
+    }
+
     private function projectEntities(Application $app): void
     {
         if ($this->isCompilingModules($app)) {
             return;
         }
 
-        $arrayRegistry = $app->make(InMemoryEntityRegistry::class);
-        $compiled = $app->make(ModuleRegistry::class)->compiled();
+        $registry = self::entityRegistry($app);
 
-        foreach ($compiled->entities as $definition) {
-            $arrayRegistry->register($definition);
+        if ($registry instanceof MutableEntityRegistry) {
+            $compiled = $app->make(ModuleRegistry::class)->compiled();
+
+            foreach ($compiled->entities as $definition) {
+                $registry->register($definition);
+            }
         }
 
-        $registry = $app->make(EntityRegistry::class);
         $map = [];
 
         // Morph map spans ALL entities regardless of active module filter.

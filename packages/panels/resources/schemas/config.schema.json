@@ -72,6 +72,52 @@
                             ],
                             "default": null
                         },
+                        "limits": {
+                            "type": "object",
+                            "properties": {
+                                "max_columns": {
+                                    "type": "integer",
+                                    "default": 50
+                                },
+                                "max_filter_depth": {
+                                    "type": "integer",
+                                    "default": 4
+                                },
+                                "max_filter_nodes": {
+                                    "type": "integer",
+                                    "default": 50
+                                },
+                                "max_in_values": {
+                                    "type": "integer",
+                                    "default": 100
+                                },
+                                "max_payload_bytes": {
+                                    "type": "integer",
+                                    "default": 65536
+                                },
+                                "max_presentation_depth": {
+                                    "type": "integer",
+                                    "default": 3
+                                },
+                                "max_presentation_key_bytes": {
+                                    "type": "integer",
+                                    "default": 128
+                                },
+                                "max_presentation_keys": {
+                                    "type": "integer",
+                                    "default": 50
+                                },
+                                "max_presentation_string_bytes": {
+                                    "type": "integer",
+                                    "default": 4096
+                                },
+                                "max_sorts": {
+                                    "type": "integer",
+                                    "default": 5
+                                }
+                            },
+                            "additionalProperties": false
+                        },
                         "scopes_table": {
                             "type": "string",
                             "default": "sys_saved_view_scopes"

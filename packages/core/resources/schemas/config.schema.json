@@ -22,6 +22,18 @@
                     },
                     "additionalProperties": false
                 },
+                "runtime_gate": {
+                    "type": "object",
+                    "properties": {
+                        "build_commands": {
+                            "type": [
+                                "array",
+                                "object"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
+                },
                 "unsafe": {
                     "type": "object",
                     "properties": {

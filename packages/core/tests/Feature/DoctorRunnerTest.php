@@ -7,12 +7,17 @@ use Illuminate\Support\Facades\Artisan;
 use Opis\JsonSchema\Errors\ErrorFormatter;
 use Opis\JsonSchema\Validator;
 use Packman\Doctor\Contracts\DoctorCheck;
+use Packman\Doctor\Contracts\DoctorRunner;
 use Packman\Doctor\Contracts\HealthCheck;
+use Packman\Doctor\Contracts\RequiresDatabaseCheck;
 use Packman\Doctor\Data\DoctorContext;
 use Packman\Doctor\Data\DoctorFinding;
+use Packman\Doctor\Data\DoctorReport;
+use Packman\Doctor\Doctor;
 use Packman\Doctor\Enums\CheckStatus;
-use Packman\Doctor\Internal\DoctorRegistry;
+use Packman\Doctor\InMemoryDoctorRegistry;
 use Packman\Doctor\Internal\DoctorReportBuilder;
+use Packman\Doctor\Laravel\ContainerDoctorRegistry;
 
 final readonly class StubClosureDoctorCheck implements DoctorCheck
 {
@@ -36,21 +41,21 @@ final readonly class StubClosureDoctorCheck implements DoctorCheck
 }
 
 /** @param list<DoctorCheck> $checks @param list<HealthCheck> $healthChecks */
-function buildTestDoctorRegistry(array $checks, array $healthChecks = []): DoctorRegistry
+function buildTestDoctorRegistry(array $checks, array $healthChecks = []): ContainerDoctorRegistry
 {
     $container = new Container;
 
     foreach ($checks as $index => $check) {
         $container->instance('doctor.check.'.$index, $check);
     }
-    $container->tag(array_map(static fn (int $i): string => 'doctor.check.'.$i, array_keys($checks)), DoctorRegistry::TAG);
+    $container->tag(array_map(static fn (int $i): string => 'doctor.check.'.$i, array_keys($checks)), ContainerDoctorRegistry::TAG);
 
     foreach ($healthChecks as $index => $check) {
         $container->instance('doctor.health.'.$index, $check);
     }
-    $container->tag(array_map(static fn (int $i): string => 'doctor.health.'.$i, array_keys($healthChecks)), DoctorRegistry::HEALTH_CHECK_TAG);
+    $container->tag(array_map(static fn (int $i): string => 'doctor.health.'.$i, array_keys($healthChecks)), ContainerDoctorRegistry::HEALTH_CHECK_TAG);
 
-    return new DoctorRegistry($container);
+    return new ContainerDoctorRegistry($container);
 }
 
 function okDoctorCheck(string $key): DoctorCheck
@@ -283,7 +288,7 @@ it('validates packman:doctor --json output including contributed HealthChecks ag
             return [[DoctorFinding::ok('doc.independent.ok', 'healthy')], ['status' => 'ok']];
         }
     });
-    app()->tag(['test.health'], DoctorRegistry::HEALTH_CHECK_TAG);
+    app()->tag(['test.health'], ContainerDoctorRegistry::HEALTH_CHECK_TAG);
 
     Artisan::call('packman:doctor', ['--json' => true]);
     $document = json_decode(Artisan::output(), false, 512, JSON_THROW_ON_ERROR);
@@ -304,4 +309,93 @@ it('prints doctor output and returns exit code 2 on unknown prefix', function ()
         ->and(Artisan::call('packman:doctor', ['--prefix' => ['does.not.exist']]))->toBe(2)
         ->and(Artisan::call('packman:doctor', ['--sample' => '0']))->toBe(2)
         ->and(Artisan::call('packman:doctor', ['--sample' => 'no']))->toBe(2);
+});
+
+it('runs pure-PHP InMemoryDoctorRegistry and Doctor with RequiresDatabaseCheck cascade behavior', function (): void {
+    $dbFailure = new StubClosureDoctorCheck('a.db', static fn (): array => [
+        DoctorFinding::error(code: 'app.connection_failed', message: 'cannot connect', remediation: 'Check database connection.'),
+    ]);
+
+    $dbDependentNoSchemaKey = new class implements DoctorCheck, RequiresDatabaseCheck
+    {
+        public function key(): string
+        {
+            return 'b.billing.ledger';
+        }
+
+        public function title(): string
+        {
+            return 'Billing ledger';
+        }
+
+        public function requiresDatabase(): bool
+        {
+            return true;
+        }
+
+        public function run(DoctorContext $context): array
+        {
+            return [DoctorFinding::ok('b.billing.ledger.ok', 'should be skipped')];
+        }
+    };
+
+    $schemaOptOut = new class implements DoctorCheck, RequiresDatabaseCheck
+    {
+        public function key(): string
+        {
+            return 'c.schema.offline';
+        }
+
+        public function title(): string
+        {
+            return 'Offline schema lint';
+        }
+
+        public function requiresDatabase(): bool
+        {
+            return false;
+        }
+
+        public function run(DoctorContext $context): array
+        {
+            return [DoctorFinding::ok('c.schema.offline.ok', 'ran without db')];
+        }
+    };
+
+    $registry = new InMemoryDoctorRegistry([$schemaOptOut, $dbDependentNoSchemaKey, $dbFailure]);
+    $doctor = new Doctor($registry);
+    $report = $doctor->run(new DoctorContext);
+
+    expect($registry->unmatched(['b.billing', 'missing']))->toBe(['missing'])
+        ->and($doctor->registry())->toBe($registry)
+        ->and($report->checks)->toHaveCount(3)
+        ->and($report->checks[0]->status)->toBe(CheckStatus::Error)
+        ->and($report->checks[1]->key)->toBe('b.billing.ledger')
+        ->and($report->checks[1]->status)->toBe(CheckStatus::Skipped)
+        ->and($report->checks[2]->key)->toBe('c.schema.offline')
+        ->and($report->checks[2]->status)->toBe(CheckStatus::Ok);
+});
+
+it('delegates packman:doctor command execution to custom host-bound DoctorRunner', function (): void {
+    $called = false;
+    $customRunner = new class($called) implements DoctorRunner
+    {
+        public function __construct(private bool &$called) {}
+
+        public function run(DoctorContext $context, array $prefixes = [], bool $exposeMessages = false): DoctorReport
+        {
+            $this->called = true;
+
+            return new DoctorReport(
+                production: $context->production,
+                generatedAt: $context->now,
+                checks: [],
+            );
+        }
+    };
+
+    app()->instance(DoctorRunner::class, $customRunner);
+
+    expect(Artisan::call('packman:doctor', ['--prefix' => ['core.config']]))->toBe(0)
+        ->and($called)->toBeTrue();
 });

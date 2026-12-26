@@ -23,6 +23,7 @@ use Packman\Plugins\Enums\Contributions\Cardinality;
 use Packman\Plugins\Enums\Contributions\SlotKind;
 use Packman\Plugins\Internal\Contributions\FrozenContributions;
 use Packman\Plugins\Laravel\PluginRegistrar;
+use ReflectionClass;
 use Throwable;
 
 /**
@@ -142,8 +143,22 @@ final readonly class PluginGraphCompiler
             }
 
             try {
-                $candidate = new DiscoveredPlugin($entry, new ($entry->class)());
-            } catch (InvalidConfiguration $e) {
+                $constructor = new ReflectionClass($entry->class)->getConstructor();
+
+                if ($constructor !== null && $constructor->getNumberOfRequiredParameters() > 0) {
+                    $resolved = $this->container->make($entry->class);
+
+                    if (! $resolved instanceof ExtensionPlugin || $resolved::class !== $entry->class) {
+                        throw new InvalidConfiguration(["must resolve to an instance of {$entry->class}"]);
+                    }
+
+                    $prototype = $resolved;
+                } else {
+                    $prototype = new ($entry->class)();
+                }
+
+                $candidate = new DiscoveredPlugin($entry, $prototype);
+            } catch (Throwable $e) {
                 throw new InvalidConfiguration(["{$entry->origin}: {$entry->class}: ".$e->getMessage()]);
             }
 

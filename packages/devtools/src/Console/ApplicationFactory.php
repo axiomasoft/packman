@@ -13,13 +13,16 @@ use Packman\DevTools\Commands\Distribution\SplitCommand;
 use Packman\DevTools\Commands\Gates\GateRunnerCommand;
 use Packman\DevTools\Commands\Make\MakeCommand;
 use Packman\DevTools\Commands\Sync\AiSyncCommand;
+use Packman\DevTools\Gates\Runner\GateRunner;
 use Symfony\Component\Console\Application;
+use Symfony\Component\Console\Command\Command;
 
 /** Wires the Symfony Console Application for the bin/packman engineering CLI. */
 #[Api(since: '1.0')]
 final class ApplicationFactory
 {
-    public static function create(?string $rootPath = null): Application
+    /** @param  list<Command>  $extraCommands */
+    public static function create(?string $rootPath = null, array $extraCommands = [], ?GateRunner $gateRunner = null): Application
     {
         $resolvedRoot = $rootPath ?? self::detectRootPath();
         $version = InstalledVersions::isInstalled('axiomasoft/packman-devtools')
@@ -28,13 +31,14 @@ final class ApplicationFactory
         $application = new Application('Packman DevTools', $version ?? 'UNKNOWN');
 
         $application->addCommands([
-            new GateRunnerCommand($resolvedRoot),
+            new GateRunnerCommand($resolvedRoot, $gateRunner),
             new PhpApiCommand($resolvedRoot),
             new ErrorCodesCommand($resolvedRoot),
             new ConfigSchemaCommand($resolvedRoot),
             new MakeCommand($resolvedRoot),
             new SplitCommand($resolvedRoot),
             new AiSyncCommand($resolvedRoot),
+            ...$extraCommands,
         ]);
 
         return $application;

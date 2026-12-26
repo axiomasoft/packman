@@ -24,7 +24,7 @@
                     "name": { "type": "string", "pattern": "^[a-z0-9-]+/[a-z0-9-]+$" },
                     "path": { "type": "string", "minLength": 1 },
                     "namespace": { "type": "string", "pattern": "^(|.*\\\\)$" },
-                    "profile": { "enum": ["php-library", "laravel-package", "modular-platform", "product", "metapackage"] },
+                    "profile": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
                     "layer": { "enum": ["L1", "L2", "L3", "L4"] },
                     "type": { "enum": ["kernel", "foundation", "addon", "domain", "capability", "integration", "dev", "tooling", "product", "metapackage"] },
                     "dev_only": { "type": "boolean" },
@@ -52,6 +52,32 @@
                 },
                 "require_api_manifest": { "type": "boolean" },
                 "error_urn_prefix": { "type": "string" },
+                "custom": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1 }
+                },
+                "disabled": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1 }
+                },
+                "system_owner_packages": {
+                    "type": "array",
+                    "items": { "type": "string", "pattern": "^[a-z0-9-]+/[a-z0-9-]+$" }
+                },
+                "protected_table_prefixes": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1 }
+                },
+                "config_composition": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "exempt_segments": {
+                            "type": "array",
+                            "items": { "type": "string", "minLength": 1 }
+                        }
+                    }
+                },
                 "zero_leakage": {
                     "type": "object",
                     "additionalProperties": false,
@@ -69,6 +95,23 @@
                             "items": { "type": "string", "minLength": 1 }
                         }
                     }
+                }
+            }
+        },
+        "scaffold": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "stubs_path": { "type": "string", "minLength": 1 },
+                "default_vendor": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+                "vendor_namespaces": {
+                    "type": "object",
+                    "propertyNames": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+                    "additionalProperties": { "type": "string", "minLength": 1 }
+                },
+                "profiles": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1 }
                 }
             }
         }

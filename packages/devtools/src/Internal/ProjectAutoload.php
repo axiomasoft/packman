@@ -63,10 +63,16 @@ final class ProjectAutoload
 
     private static function vendorDirectory(string $rootPath): string|false
     {
+        $realRoot = realpath($rootPath);
+
+        if ($realRoot === false) {
+            return false;
+        }
+
         $directory = getenv('COMPOSER_VENDOR_DIR');
 
         if ($directory === false || $directory === '') {
-            $manifest = $rootPath.'/composer.json';
+            $manifest = $realRoot.'/composer.json';
             $contents = is_file($manifest) ? file_get_contents($manifest) : false;
             $composer = is_string($contents) ? json_decode($contents, true) : null;
             $config = is_array($composer) ? ($composer['config'] ?? null) : null;
@@ -74,10 +80,21 @@ final class ProjectAutoload
             $directory = is_string($configured) && $configured !== '' ? $configured : 'vendor';
         }
 
-        // Resolve Composer's relative vendor-dir against the inspected project.
+        // Resolve Composer's relative vendor-dir against the inspected project and require containment inside $rootPath.
         $path = str_replace('\\', '/', $directory);
         $absolute = str_starts_with($path, '/') || preg_match('~^[a-z]:/~i', $path) === 1;
+        $realVendor = realpath($absolute ? $directory : $realRoot.'/'.$directory);
 
-        return realpath($absolute ? $directory : $rootPath.'/'.$directory);
+        if ($realVendor === false) {
+            return false;
+        }
+
+        $rootPrefix = rtrim($realRoot, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR;
+
+        if ($realVendor !== $realRoot && ! str_starts_with($realVendor, $rootPrefix)) {
+            return false;
+        }
+
+        return $realVendor;
     }
 }

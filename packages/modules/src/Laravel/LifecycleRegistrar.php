@@ -15,6 +15,7 @@ use Packman\Context\Contracts\ContextResolverInterface;
 use Packman\Foundation\Concerns\RegistersNothingOnBoot;
 use Packman\Foundation\Contracts\PackageRegistrar;
 use Packman\Modules\Contracts\Definition\ModuleDiscovery;
+use Packman\Modules\Contracts\Lifecycle\LifecycleLockStrategy;
 use Packman\Modules\Contracts\Lifecycle\ModuleLifecycle;
 use Packman\Modules\Contracts\Lifecycle\RecordsRegistrar;
 use Packman\Modules\Contracts\Registry\ModuleRegistry;
@@ -24,6 +25,7 @@ use Packman\Modules\Internal\Lifecycle\DatabaseModuleLifecycle;
 use Packman\Modules\Internal\Lifecycle\DatabaseModuleStateReader;
 use Packman\Modules\Internal\Lifecycle\DatabaseRecordsRegistrar;
 use Packman\Modules\Internal\Lifecycle\ModulesMigrationBoundary;
+use Packman\Modules\Internal\Lifecycle\PortableLifecycleLockStrategy;
 use Packman\Modules\Internal\Schema\ModulesSchemaSets;
 use Packman\Modules\Internal\Support\ModulesOptions;
 use Packman\Schema\Contracts\Migration\ModuleMigrationBoundary;
@@ -32,6 +34,7 @@ use Packman\Schema\Contracts\Migration\SchemaSets;
 use Packman\Schema\Enums\SchemaLifecycle;
 use Packman\Schema\Enums\SchemaScope;
 use Packman\Schema\Exceptions\SchemaSetException;
+use Packman\Schema\Laravel\SchemaExtensions;
 use Psr\Clock\ClockInterface;
 
 #[Spi(kind: SpiKind::Call, since: '1.0')]
@@ -47,7 +50,9 @@ final class LifecycleRegistrar implements PackageRegistrar
         }
 
         if (interface_exists(ModuleMigrationBoundary::class)) {
-            $app->singleton(ModuleMigrationBoundary::class, ModulesMigrationBoundary::class);
+            if (! $app->bound(ModuleMigrationBoundary::class) || (class_exists(SchemaExtensions::class) && SchemaExtensions::hasFallbackModuleBoundary($app))) {
+                $app->singleton(ModuleMigrationBoundary::class, ModulesMigrationBoundary::class);
+            }
         }
 
         $app->singletonIf(ModuleStateReader::class, static function (Application $app): DatabaseModuleStateReader {
@@ -72,10 +77,19 @@ final class LifecycleRegistrar implements PackageRegistrar
             );
         });
 
+        $app->singletonIf(LifecycleLockStrategy::class, static function (Application $app): PortableLifecycleLockStrategy {
+            $options = $app->make(ModulesOptions::class);
+
+            return new PortableLifecycleLockStrategy(
+                modulesTable: $options->modulesTable,
+                ddlMode: $options->ddlMode,
+            );
+        });
+
         // Keep the assembled wiring overridable for isolated lifecycle tests.
-        $app->singleton('modules.wiring', fn (Application $app): array => $this->moduleWiring(
+        $app->singletonIf('modules.wiring', fn (Application $app): array => $this->moduleWiring(
             sets: $app->make(SchemaSets::class),
-            installedJsonPath: $app->basePath('vendor/composer/installed.json'),
+            installedJsonPath: $app->basePath($app->make(ModulesOptions::class)->installedJsonPath),
             packageTypes: $app->make(ModulesOptions::class)->packageTypes,
         ));
 
@@ -147,6 +161,8 @@ final class LifecycleRegistrar implements PackageRegistrar
             recordsTable: $options->recordsTable,
             lifecycleLogTable: $options->lifecycleLogTable,
             ddlMode: $options->ddlMode,
+            lockStrategy: $app->make(LifecycleLockStrategy::class),
+            defaultEdition: $options->defaultEdition,
         );
     }
 }

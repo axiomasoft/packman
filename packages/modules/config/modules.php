@@ -17,6 +17,12 @@ return [
 
     'extra_keys' => [...ModuleDiscovery::DEFAULT_EXTRA_KEYS],
 
+    'installed_json_path' => 'vendor/composer/installed.json',
+
+    'local_modules' => [],
+
+    'default_edition' => 'standard',
+
     'cache_path' => 'bootstrap/cache/modules.php',
 
     'lock_key' => 'modules:lifecycle-graph',

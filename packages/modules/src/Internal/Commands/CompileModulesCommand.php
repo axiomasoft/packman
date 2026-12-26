@@ -9,10 +9,12 @@ use Override;
 use Packman\Attributes\Internal;
 use Packman\Modules\Contracts\Compiler\ModuleCompilation;
 use Packman\Modules\Contracts\Definition\ModuleDiscovery;
+use Packman\Modules\Contracts\Registry\CompiledRegistryStore;
 use Packman\Modules\Data\Compiler\CompiledModule;
 use Packman\Modules\Exceptions\Compiler\CompilationException;
 use Packman\Modules\Exceptions\Compiler\InvalidManifestException;
 use Packman\Modules\Internal\Registry\CompiledModuleRegistry;
+use Packman\Modules\Internal\Registry\PhpFileCompiledRegistryStore;
 use Packman\Modules\Internal\Support\ModulesOptions;
 use Packman\Modules\ModulesServiceProvider;
 use RuntimeException;
@@ -21,7 +23,7 @@ use RuntimeException;
  * Deploy-hook compile pipeline: discovers module manifests, validates
  * them, applies the closed extender set in memory, then writes both the
  * per-module metadata and the full {@see CompiledRegistry} (all 10 slices)
- * atomically to `bootstrap/cache/modules.php` (tmp+rename) for
+ * atomically via {@see CompiledRegistryStore} for
  * {@see CompiledModuleRegistry} to read on the hot path. Wired into
  * `php artisan optimize` (deploy) by {@see ModulesServiceProvider}.
  *
@@ -45,8 +47,12 @@ final class CompileModulesCommand extends Command
         parent::__construct();
     }
 
-    public function handle(ModuleDiscovery $discovery, ModuleCompilation $compiler, ?ModulesOptions $options = null): int
-    {
+    public function handle(
+        ModuleDiscovery $discovery,
+        ModuleCompilation $compiler,
+        ?ModulesOptions $options = null,
+        ?CompiledRegistryStore $store = null,
+    ): int {
         try {
             $manifests = $discovery->discover();
         } catch (InvalidManifestException $exception) {
@@ -75,20 +81,24 @@ final class CompileModulesCommand extends Command
         }
 
         $cachePath = $this->laravel->basePath($relativeCachePath);
+        $targetStore = $store ?? new PhpFileCompiledRegistryStore($cachePath);
 
         try {
-            CompiledModuleRegistry::writeAtomic(
-                path: $cachePath,
+            $targetStore->write(
                 modules: array_map(CompiledModule::fromManifest(...), $manifests),
                 registry: $compiled,
             );
-        } catch (RuntimeException $exception) {
+        } catch (RuntimeException|CompilationException $exception) {
             $this->components->error($exception->getMessage());
 
             return self::FAILURE;
         }
 
-        $this->components->info(sprintf('Wrote compiled registry to %s.', $cachePath));
+        $destination = $targetStore instanceof PhpFileCompiledRegistryStore
+            ? $targetStore->path()
+            : $targetStore::class;
+
+        $this->components->info(sprintf('Wrote compiled registry to %s.', $destination));
 
         return self::SUCCESS;
     }

@@ -31,6 +31,10 @@ final readonly class ModulesMigrationBoundary implements ModuleMigrationBoundary
 
     public function run(Connection $connection, string $connectionName, array $owners, Closure $run): void
     {
+        if ($connection->getDriverName() !== 'pgsql') {
+            throw new LogicException('Module schema ownership requires PostgreSQL.');
+        }
+
         $events = $connection->getEventDispatcher()
             ?? throw new LogicException('Module schema ownership requires the Laravel migration dispatcher.');
 

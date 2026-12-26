@@ -381,6 +381,14 @@ final class PanelBuilder
     /**
      * @throws RegistryFrozenException
      */
+    public function traceDecisions(bool $trace = true): static
+    {
+        return $this->record(PanelSettings::TRACE_DECISIONS, $trace);
+    }
+
+    /**
+     * @throws RegistryFrozenException
+     */
     public function tenantMode(TenantMode $mode): static
     {
         return $this->record(PanelRecipe::TENANT_MODE, $mode);

@@ -42,7 +42,9 @@ final class SchemaSetBoundaryTest extends TestCase
         yield 'embedded drive prefix' => [['path' => 'prefixC:/schema']];
         yield 'version zero' => [['version' => 0]];
         yield 'version negative' => [['version' => -1]];
-        yield 'no PostgreSQL' => [['drivers' => ['sqlite']]];
+        yield 'empty drivers' => [['drivers' => []]];
+        yield 'empty driver name' => [['drivers' => ['']]];
+        yield 'invalid driver syntax' => [['drivers' => ['pg sql']]];
         yield 'case sensitive driver' => [['drivers' => ['PGSQL']]];
         yield 'empty connection' => [['connection' => '']];
         yield 'dedicated missing connection' => [['scope' => SchemaScope::Dedicated]];
@@ -63,5 +65,11 @@ final class SchemaSetBoundaryTest extends TestCase
         $set = new SchemaSet(package: 'fixture/package', name: 'dedicated', scope: SchemaScope::Dedicated, path: '/schema', version: 1, drivers: ['pgsql', 'sqlite'], connection: 'isolated');
         self::assertSame('isolated', $set->connection);
         self::assertSame(['pgsql', 'sqlite'], $set->drivers);
+
+        $sqliteOnly = new SchemaSet(package: 'fixture/package', name: 'local', scope: SchemaScope::Tenant, path: '/schema', version: 1, drivers: ['sqlite']);
+        self::assertSame(['sqlite'], $sqliteOnly->drivers);
+
+        $mariaDb = new SchemaSet(package: 'fixture/package', name: 'maria', scope: SchemaScope::Tenant, path: '/schema', version: 1, drivers: ['mysql', 'mariadb']);
+        self::assertSame(['mysql', 'mariadb'], $mariaDb->drivers);
     }
 }

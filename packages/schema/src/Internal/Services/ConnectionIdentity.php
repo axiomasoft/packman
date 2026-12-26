@@ -22,7 +22,7 @@ final class ConnectionIdentity
         return match ($driver) {
             'sqlite' => self::sqlite($name, Values::string($config['database'] ?? '')),
             'pgsql' => sprintf('pgsql://%s:%s/%s?schema=%s', self::host($config), self::port($config, '5432'), Values::string($config['database'] ?? ''), self::searchPath($config)),
-            'mysql' => sprintf('mysql://%s:%s/%s', self::host($config), self::port($config, '3306'), Values::string($config['database'] ?? '')),
+            'mysql', 'mariadb' => sprintf('%s://%s:%s/%s', $driver, self::host($config), self::port($config, '3306'), Values::string($config['database'] ?? '')),
             default => "unsupported:{$driver}@{$name}",
         };
     }

@@ -27,6 +27,13 @@ return [
         'reorder',
     ],
 
+    'ability_aliases' => [
+        'edit' => 'update',
+        'revoke' => 'delete',
+        'why' => 'view',
+        'why_grant' => 'view',
+    ],
+
     'exclude' => [
         'resources' => [],
         'pages' => [],

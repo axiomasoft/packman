@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace Packman\Schema\Internal\Migration;
 
 use Closure;
+use Illuminate\Container\Container;
 use Illuminate\Database\Connection;
 use Illuminate\Database\DatabaseManager;
+use Illuminate\Database\Events\MigrationStarted;
 use Illuminate\Database\Migrations\Migrator;
 use InvalidArgumentException;
 use LogicException;
@@ -18,6 +20,8 @@ use Packman\Schema\Data\Migration\SchemaSet;
 use Packman\Schema\Enums\SchemaLifecycle;
 use Packman\Schema\Enums\SchemaScope;
 use Packman\Schema\Exceptions\SchemaSetException;
+use Packman\Schema\Internal\Configuration\SchemaOptions;
+use Packman\Schema\Laravel\PackmanMigration;
 
 /** @internal */
 #[Internal]
@@ -32,8 +36,11 @@ final readonly class DefaultSchemaMigrator implements SchemaMigrator
         private Migrator $migrator,
         private DatabaseManager $db,
         private ?Closure $moduleMigrations = null,
-        private ?string $prerequisiteSetId = 'axiomasoft/packman-modules:tenant',
+        private ?string $prerequisiteSetId = SchemaOptions::DEFAULT_PREREQUISITE_SET,
         private ?Closure $isActiveHost = null,
+        private string $prerequisiteTable = SchemaOptions::DEFAULT_PREREQUISITE_TABLE,
+        private string $baselinePattern = SchemaOptions::DEFAULT_BASELINE_PATTERN,
+        private ?Container $container = null,
     ) {}
 
     public function migrate(SchemaScope $scope, ?string $connection = null, bool $includeModules = false): array
@@ -75,7 +82,7 @@ final readonly class DefaultSchemaMigrator implements SchemaMigrator
                     // Baseline names reserve a two-digit package prefix in the sequence component.
                     $prefixes = [];
                     foreach ($files as $file) {
-                        if (preg_match('/^2026_10_01_(\d{2})\d{4}_/', $file, $match) === 1) {
+                        if (preg_match($this->baselinePattern, $file, $match) === 1 && isset($match[1])) {
                             $prefixes[] = $match[1];
                         }
                     }
@@ -133,59 +140,89 @@ final readonly class DefaultSchemaMigrator implements SchemaMigrator
             $plans[$name] = $plan->batches($group);
         }
 
-        $ran = [];
-        foreach ($plans as $name => $batches) {
-            $ran = [...$ran, ...$this->migrator->usingConnection($name, function () use ($batches, $name): array {
-                $db = $this->db->connection($name);
-                $repository = $this->migrator->getRepository();
+        $previousContainer = $this->container !== null
+            ? PackmanMigration::useContainer($this->container)
+            : null;
+        $activeRun = true;
 
-                if (! $repository->repositoryExists()) {
-                    $repository->createRepository();
-                }
-                $before = $repository->getRan();
-                $owners = [];
-                $selected = $batches === [] ? [] : array_merge(...$batches);
-                foreach ($selected as $set) {
-                    if ($set->lifecycle === SchemaLifecycle::Module) {
-                        foreach ($this->migrator->getMigrationFiles([$set->path]) as $file) {
-                            $canonical = realpath($file);
-                            $owners[$canonical === false ? $file : $canonical] = $set->package;
+        try {
+            $ran = [];
+            foreach ($plans as $name => $batches) {
+                $ran = [...$ran, ...$this->migrator->usingConnection($name, function () use ($batches, $name, &$activeRun): array {
+                    $db = $this->db->connection($name);
+                    $this->attachContainerHook($db, $activeRun);
+                    $repository = $this->migrator->getRepository();
+
+                    if (! $repository->repositoryExists()) {
+                        $repository->createRepository();
+                    }
+                    $before = $repository->getRan();
+                    $owners = [];
+                    $selected = $batches === [] ? [] : array_merge(...$batches);
+                    foreach ($selected as $set) {
+                        if ($set->lifecycle === SchemaLifecycle::Module) {
+                            foreach ($this->migrator->getMigrationFiles([$set->path]) as $file) {
+                                $canonical = realpath($file);
+                                $owners[$canonical === false ? $file : $canonical] = $set->package;
+                            }
                         }
                     }
-                }
-                $run = function () use ($batches): void {
-                    foreach ($batches as $batch) {
-                        $this->migrator->run(array_map(static fn (SchemaSet $set): string => $set->path, $batch));
-                    }
-                };
+                    $run = function () use ($batches): void {
+                        foreach ($batches as $batch) {
+                            $this->migrator->run(array_map(static fn (SchemaSet $set): string => $set->path, $batch));
+                        }
+                    };
 
-                if ($owners === [] || $db->getDriverName() === 'sqlite') {
-                    $run();
-                } else {
-                    if ($db->getDriverName() !== 'pgsql') {
-                        throw new LogicException('Module schema ownership requires PostgreSQL.');
+                    if ($owners === [] || $db->getDriverName() === 'sqlite') {
+                        $run();
+                    } else {
+                        if ($this->moduleMigrations === null) {
+                            throw new LogicException('Module schema ownership requires the registered module migration boundary.');
+                        }
+                        ($this->moduleMigrations)($db, $name, $owners, $run);
                     }
 
-                    if ($this->moduleMigrations === null) {
-                        throw new LogicException('Module schema ownership requires the registered module migration boundary.');
-                    }
-                    ($this->moduleMigrations)($db, $name, $owners, $run);
-                }
+                    return array_values(array_diff($repository->getRan(), $before));
+                })];
+            }
 
-                return array_values(array_diff($repository->getRan(), $before));
-            })];
+            return $ran;
+        } finally {
+            $activeRun = false;
+
+            if ($this->container !== null) {
+                PackmanMigration::useContainer($previousContainer);
+            }
+        }
+    }
+
+    private function attachContainerHook(Connection $db, bool &$activeRun): void
+    {
+        if ($this->container === null) {
+            return;
         }
 
-        return $ran;
+        $events = $db->getEventDispatcher();
+
+        if ($events === null) {
+            return;
+        }
+
+        $container = $this->container;
+        $events->listen(MigrationStarted::class, static function (MigrationStarted $event) use ($container, &$activeRun): void {
+            if ($activeRun && $event->migration instanceof PackmanMigration) {
+                $event->migration->setContainer($container);
+            }
+        });
     }
 
     /** @param list<SchemaSet> $group */
     private function legacyPrerequisite(array $group, Connection $db): ?SchemaSet
     {
         if ($this->prerequisiteSetId === null || $this->prerequisiteSetId === ''
-            || $db->getDriverName() !== 'pgsql'
+            || $db->getDriverName() === 'sqlite'
             || ! array_any($group, static fn (SchemaSet $set): bool => $set->lifecycle === SchemaLifecycle::Module)
-            || $db->getSchemaBuilder()->hasTable('mod_records')) {
+            || $db->getSchemaBuilder()->hasTable($this->prerequisiteTable)) {
             return null;
         }
 

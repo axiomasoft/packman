@@ -8,6 +8,8 @@ use Override;
 use Packman\Attributes\Internal;
 use Packman\Context\Contracts\ContextScopeInterface;
 use Packman\Modules\Contracts\Lifecycle\ModuleActivationGate;
+use Packman\Modules\Contracts\Registry\CompiledRegistryStore;
+use Packman\Modules\Contracts\Registry\EditionAwareModuleRegistry;
 use Packman\Modules\Contracts\Registry\ModuleRegistry;
 use Packman\Modules\Contracts\Registry\RegistryIntrospection;
 use Packman\Modules\Data\Compiler\CompiledEntityField;
@@ -25,6 +27,7 @@ use Packman\Modules\Data\Extenders\Workflow;
 use Packman\Modules\Data\Registry\ModuleExplanation;
 use Packman\Modules\Data\Registry\RegistryMap;
 use Packman\Modules\Enums\Entities\Capability;
+use Packman\Modules\Exceptions\Compiler\CompilationException;
 use Packman\Modules\Exceptions\Registry\InvalidRegistryPoint;
 use Packman\Modules\Exceptions\Registry\ModuleNotFound;
 use Packman\Modules\Exceptions\Registry\RegistryInputUnavailable;
@@ -58,13 +61,19 @@ final readonly class ReadRegistryIntrospection implements RegistryIntrospection
         Workflow::class => 'workflow',
     ];
 
+    private CompiledRegistryStore $store;
+
     public function __construct(
         private ModuleRegistry $registry,
         private ModuleActivationGate $activationGate,
         private string $cachePath,
         private bool $failIfMissing = false,
         private ?string $installedJsonPath = null,
-    ) {}
+        ?CompiledRegistryStore $store = null,
+        private string $defaultEdition = 'standard',
+    ) {
+        $this->store = $store ?? new PhpFileCompiledRegistryStore($this->cachePath);
+    }
 
     #[Override]
     public function extensionPoints(): RegistryMap
@@ -209,7 +218,7 @@ final readonly class ReadRegistryIntrospection implements RegistryIntrospection
 
     private function assertRegistryInputAvailable(): void
     {
-        if (! is_file($this->cachePath)) {
+        if (! $this->store->isAvailable()) {
             if ($this->failIfMissing) {
                 throw RegistryInputUnavailable::missing($this->cachePath);
             }
@@ -221,8 +230,11 @@ final readonly class ReadRegistryIntrospection implements RegistryIntrospection
             return;
         }
 
-        /** @var mixed $payload */
-        $payload = require $this->cachePath;
+        try {
+            $payload = $this->store->read();
+        } catch (CompilationException) {
+            throw RegistryInputUnavailable::corrupt();
+        }
 
         if (! is_array($payload)) {
             throw RegistryInputUnavailable::corrupt();
@@ -464,7 +476,7 @@ final readonly class ReadRegistryIntrospection implements RegistryIntrospection
 
     private function resolveEdition(CompiledModule $module, ContextScopeInterface $context): string
     {
-        if ($this->registry instanceof CompiledModuleRegistry) {
+        if ($this->registry instanceof EditionAwareModuleRegistry) {
             $edition = $this->registry->editionFor($module->composerName, $context);
 
             if ($edition !== null) {
@@ -474,6 +486,6 @@ final readonly class ReadRegistryIntrospection implements RegistryIntrospection
 
         $editions = array_keys($module->editions);
 
-        return $editions[0] ?? 'standard';
+        return $editions[0] ?? $this->defaultEdition;
     }
 }

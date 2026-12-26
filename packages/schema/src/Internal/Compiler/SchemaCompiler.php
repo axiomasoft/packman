@@ -118,7 +118,7 @@ final class SchemaCompiler
             }
 
             if (! ConnectionIdentity::isSupported($identity)) {
-                $problems[] = "space [{$space->id}]: connection [{$space->connection}] uses an unsupported driver (pgsql, mysql, sqlite)";
+                $problems[] = "space [{$space->id}]: connection [{$space->connection}] uses an unsupported driver (pgsql, mysql, mariadb, sqlite)";
 
                 continue;
             }
