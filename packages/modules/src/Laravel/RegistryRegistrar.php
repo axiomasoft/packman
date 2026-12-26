@@ -14,6 +14,7 @@ use Override;
 use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
 use Packman\Config\Laravel\ConfigSectionRegistration;
+use Packman\Context\Contracts\ContextScopeInterface;
 use Packman\Foundation\Concerns\RegistersNothingOnBoot;
 use Packman\Foundation\Contracts\PackageRegistrar;
 use Packman\Modules\Contracts\Compiler\FieldCastRegistry;
@@ -27,6 +28,7 @@ use Packman\Modules\Contracts\Registry\ModuleRegistry;
 use Packman\Modules\Contracts\Registry\ModuleRegistryCache;
 use Packman\Modules\Contracts\Registry\ModuleStateReader;
 use Packman\Modules\Contracts\Registry\RegistryIntrospection;
+use Packman\Modules\Data\Compiler\CompiledModule;
 use Packman\Modules\Internal\Compiler\FieldCastMap;
 use Packman\Modules\Internal\Compiler\RegistryCompiler;
 use Packman\Modules\Internal\Discovery\ModuleDiscovery;
@@ -71,9 +73,13 @@ final class RegistryRegistrar implements PackageRegistrar
         // it directly to call register() (not part of the read-only contract),
         // then alias the contract to the same instance.
         $app->singletonIf(InMemoryEntityRegistry::class, static fn (Application $app): InMemoryEntityRegistry => new InMemoryEntityRegistry(
-            moduleActive: static fn (string $module, mixed $ctx): bool => $app
+            moduleActive: static fn (string $module, ContextScopeInterface $ctx): bool => $app
                 ->make(ModuleRegistry::class)
                 ->isActive($module, $ctx),
+            activeModules: static fn (ContextScopeInterface $ctx): array => array_map(
+                static fn (CompiledModule $module): string => $module->composerName,
+                $app->make(ModuleRegistry::class)->active($ctx),
+            ),
         ));
         self::registrySingleton(
             $app,

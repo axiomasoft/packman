@@ -422,3 +422,81 @@ it('verifies context purpose, expiry TTL, and caller BindingContextExpectation c
             ->toThrow(BindingAuthorizationException::class);
     }
 });
+
+it('resolves the subject chain only once during open() and once during prepareSave()', function (): void {
+    $registry = new PanelRegistryImpl(app());
+    $registry->register(BindingEditorTestPanelProvider::class);
+    $registry->freeze();
+
+    $tenant = new SubjectNode('tenant-a', 'tenant', 'tenant-a');
+    $user = new SubjectNode('tenant-a', 'user', 'user-1', [$tenant]);
+    $resolveCalls = 0;
+
+    $subjectResolver = new class($tenant, $user, $resolveCalls) implements PanelSubjectResolver
+    {
+        public function __construct(
+            private readonly SubjectNode $tenant,
+            private readonly SubjectNode $user,
+            private int &$calls,
+        ) {}
+
+        public function resolve(SubjectNode $subject): ?SubjectChain
+        {
+            $this->calls++;
+
+            if ($subject->key() === $this->tenant->key()) {
+                return new SubjectChain($this->tenant);
+            }
+
+            if ($subject->key() === $this->user->withoutParents()->key()) {
+                return new SubjectChain($this->user->withoutParents(), [$this->tenant]);
+            }
+
+            return null;
+        }
+    };
+
+    $policyResolver = new class implements PanelPolicyResolver
+    {
+        public function canView(SubjectChain $chain, string $panelKey, string $slotKey): bool
+        {
+            return true;
+        }
+
+        public function canUpdate(SubjectChain $chain, string $panelKey, string $slotKey): bool
+        {
+            return true;
+        }
+
+        public function editVersion(string $tenantId): string
+        {
+            return 'v-1';
+        }
+
+        public function findBinding(SubjectChain $chain, string $panelKey, string $slotKey): ?array
+        {
+            return null;
+        }
+
+        public function resolveFields(SubjectChain $chain, PanelSlot $slot, string $panelKey): array
+        {
+            return [
+                'timeout.ms' => ['value' => 250, 'inherited' => true, 'source' => 'slot_defaults', 'revision' => 1, 'editable' => true],
+                'strategy' => ['value' => 'fastest', 'inherited' => true, 'source' => 'slot_defaults', 'revision' => 1, 'editable' => true],
+                'locked.flag' => ['value' => true, 'inherited' => true, 'source' => 'slot_defaults', 'revision' => 1, 'editable' => false],
+            ];
+        }
+    };
+
+    $subjects = new PanelSubjects($subjectResolver);
+    $projector = new PanelFormProjection($subjects, $policyResolver);
+    $editor = new BindingEditor($registry, $projector, $subjects);
+
+    $opened = $editor->open('tenant-a', 'proxy', $user, 'read', 'target-1');
+    // PanelSubjects resolves leaf + 1 ancestor = 2 resolver calls for 1 PanelSubjects::resolve() (previously 4 for 2 calls).
+    expect($resolveCalls)->toBe(2);
+
+    $opened['reason'] = 'Single chain resolve check';
+    $editor->prepareSave($opened, 'tenant-a');
+    expect($resolveCalls)->toBe(4);
+});

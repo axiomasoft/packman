@@ -14,6 +14,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use Livewire\Livewire;
 use Packman\Filament\PackmanFilamentPlugin;
+use Packman\Filament\Security\Authorization\AuthorizesActions;
 use Packman\Filament\Security\Authorization\AuthorizesExports;
 use Packman\Filament\Tests\Support\FilamentTestListOrders;
 use Packman\Filament\Tests\Support\FilamentTestNoPolicyModel;
@@ -311,4 +312,57 @@ it('guards TableWidget bulk action early hooks in AuthorizesActions::beforeCall(
         ->assertForbidden();
 
     expect(FilamentTestTableWidget::$earlyHookExecuted)->toBeFalse();
+});
+
+it('authorizes 150 bulk-selected records in chunked write-PDO queries while still refusing late-chunk denials and forged keys', function (): void {
+    $user = FilamentTestUser::query()->findOrFail(1);
+    $this->actingAs($user);
+
+    Gate::define('orders.view_any', static fn (): bool => true);
+    Gate::define('orders.view', static fn (): bool => true);
+    Gate::define('orders.archive_any', static fn (): bool => true);
+    Gate::define('orders.archive', static fn (FilamentTestUser $actor, ?FilamentTestOrder $order = null): bool => $order === null || ! $order->locked);
+
+    $rows = [];
+    $selectedKeys = ['1'];
+    for ($id = 3; $id <= 151; $id++) {
+        $rows[] = ['id' => $id, 'number' => "ORD-{$id}", 'secret' => false, 'locked' => false];
+        $selectedKeys[] = (string) $id;
+    }
+    FilamentTestOrder::query()->insert($rows);
+
+    $executed = 0;
+    FilamentTestState::$toolbarActions = [
+        BulkAction::make('archive')->action(static function () use (&$executed): void {
+            $executed++;
+        }),
+    ];
+
+    $testable = Livewire::test(FilamentTestListOrders::class)
+        ->set('selectedTableRecords', $selectedKeys);
+
+    // Measure queries strictly for AuthorizesActions::__invoke() over all 150 selected records.
+    $component = $testable->instance();
+    $action = $component->getAction([['name' => 'archive', 'arguments' => [], 'context' => ['table' => true, 'bulk' => true]]], isMounting: false);
+    expect($action)->toBeInstanceOf(BulkAction::class);
+
+    DB::flushQueryLog();
+    DB::enableQueryLog();
+    (new AuthorizesActions)($action);
+    $queries = DB::getQueryLog();
+    DB::disableQueryLog();
+
+    expect(count($queries))->toBeLessThanOrEqual(8);
+
+    // Locking record #120 (in chunk 2) in the DB must abort 403 on fresh write-PDO check.
+    FilamentTestOrder::query()->whereKey(120)->update(['locked' => true]);
+
+    expect(static fn () => (new AuthorizesActions)($action))
+        ->toThrow(HttpException::class);
+
+    // Unlocking #120 and injecting a forged/unselected key '9999' must still abort 403.
+    FilamentTestOrder::query()->whereKey(120)->update(['locked' => false]);
+    $testable->set('selectedTableRecords', [...$selectedKeys, '9999']);
+    expect(static fn () => (new AuthorizesActions)($action))
+        ->toThrow(HttpException::class);
 });

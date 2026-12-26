@@ -79,21 +79,34 @@ final readonly class ModuleMigrationClaims
 
         /** @var SchemaSnapshot|null $snapshot */
         $snapshot = null;
+        /** @var SchemaSnapshot|null $lastSnapshot */
+        $lastSnapshot = null;
 
-        $started = function (MigrationStarted $event) use (&$snapshot, &$module, $moduleForMigration): void {
+        $started = function (MigrationStarted $event) use (&$snapshot, &$lastSnapshot, &$module, $moduleForMigration): void {
             if ($event->method === 'up') {
                 $module = $moduleForMigration($event->migration);
-                $snapshot = $module === null ? null : $this->schemaSnapshot();
+
+                if ($module === null) {
+                    $snapshot = null;
+                    $lastSnapshot = null;
+
+                    return;
+                }
+
+                $snapshot = $lastSnapshot ?? $this->schemaSnapshot();
+                $lastSnapshot = null;
             }
         };
 
-        $ended = function (MigrationEnded $event) use (&$snapshot, &$module): void {
+        $ended = function (MigrationEnded $event) use (&$snapshot, &$lastSnapshot, &$module): void {
             if ($event->method !== 'up' || $snapshot === null || $module === null) {
                 return;
             }
 
-            $this->claimSchemaDelta(module: $module, before: $snapshot, after: $this->schemaSnapshot());
+            $after = $this->schemaSnapshot();
+            $this->claimSchemaDelta(module: $module, before: $snapshot, after: $after);
             $snapshot = null;
+            $lastSnapshot = $after;
         };
 
         $events->listen(MigrationStarted::class, $started);
@@ -212,25 +225,31 @@ final readonly class ModuleMigrationClaims
         $tables = [];
         $tableKinds = [];
         $tableByOid = [];
-
-        foreach ($connection->select("select c.relname as name, c.oid::bigint as oid, c.relkind::text as kind from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r', 'p') and n.nspname = current_schema()") as $row) {
-            assert($row instanceof stdClass && is_string($row->name) && (is_int($row->oid) || is_numeric($row->oid)) && is_string($row->kind));
-            $oid = (int) $row->oid;
-            $tables[$row->name] = $oid;
-            $tableKinds[$row->name] = $row->kind;
-            $tableByOid[$oid] = $row->name;
-        }
-
         $tableOids = [];
+        $indexOids = [];
 
-        foreach ($connection->select("select c.oid::bigint as oid from pg_class c where c.relkind in ('r', 'p', 'f')") as $row) {
-            assert($row instanceof stdClass && (is_int($row->oid) || is_numeric($row->oid)));
-            $tableOids[(int) $row->oid] = true;
+        foreach ($connection->select("select c.oid::bigint as oid, c.relname as name, c.relkind::text as kind, (n.nspname = current_schema()) as in_current_schema from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r', 'p', 'f', 'i', 'I')") as $row) {
+            assert($row instanceof stdClass && (is_int($row->oid) || is_numeric($row->oid)) && is_string($row->name) && is_string($row->kind));
+            $oid = (int) $row->oid;
+            $kind = $row->kind;
+            $inCurrentSchema = (bool) $row->in_current_schema;
+
+            if ($kind === 'i' || $kind === 'I') {
+                $indexOids[$oid] = true;
+            } else {
+                $tableOids[$oid] = true;
+
+                if ($inCurrentSchema && ($kind === 'r' || $kind === 'p')) {
+                    $tables[$row->name] = $oid;
+                    $tableKinds[$row->name] = $kind;
+                    $tableByOid[$oid] = $row->name;
+                }
+            }
         }
 
         $columns = [];
 
-        foreach ($connection->select('select table_name, column_name from information_schema.columns where table_schema = current_schema()') as $row) {
+        foreach ($connection->select("select c.relname as table_name, a.attname as column_name from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on n.oid = c.relnamespace where n.nspname = current_schema() and c.relkind in ('r', 'p', 'v', 'm', 'f') and a.attnum > 0 and not a.attisdropped") as $row) {
             assert($row instanceof stdClass && is_string($row->table_name) && is_string($row->column_name));
             $columns[$row->table_name.'.'.$row->column_name] = true;
         }
@@ -247,32 +266,25 @@ final readonly class ModuleMigrationClaims
             $indexByOid[$oid] = $row->name;
         }
 
-        $indexOids = [];
-
-        foreach ($connection->select("select c.oid::bigint as oid from pg_class c where c.relkind in ('i', 'I')") as $row) {
-            assert($row instanceof stdClass && (is_int($row->oid) || is_numeric($row->oid)));
-            $indexOids[(int) $row->oid] = true;
-        }
-
         $indexParents = [];
-
-        foreach ($connection->select("select i.inhrelid::bigint as child_oid, p.relname as parent_name from pg_inherits i join pg_class c on c.oid = i.inhrelid join pg_class p on p.oid = i.inhparent join pg_namespace pn on pn.oid = p.relnamespace where p.relkind = 'I' and c.relispartition and pn.nspname = current_schema()") as $row) {
-            assert($row instanceof stdClass && (is_int($row->child_oid) || is_numeric($row->child_oid)) && is_string($row->parent_name));
-            $indexParents[(int) $row->child_oid] = $row->parent_name;
-        }
-
         $tablePartitionEdges = [];
-
-        foreach ($connection->select("select i.inhparent::bigint as parent_oid, i.inhrelid::bigint as child_oid from pg_inherits i join pg_class p on p.oid = i.inhparent join pg_class c on c.oid = i.inhrelid where p.relkind = 'p' and c.relispartition") as $row) {
-            assert($row instanceof stdClass && (is_int($row->parent_oid) || is_numeric($row->parent_oid)) && (is_int($row->child_oid) || is_numeric($row->child_oid)));
-            $tablePartitionEdges[((int) $row->parent_oid).':'.((int) $row->child_oid)] = true;
-        }
-
         $indexPartitionEdges = [];
 
-        foreach ($connection->select("select i.inhparent::bigint as parent_oid, i.inhrelid::bigint as child_oid from pg_inherits i join pg_class p on p.oid = i.inhparent join pg_class c on c.oid = i.inhrelid where p.relkind = 'I' and c.relispartition") as $row) {
-            assert($row instanceof stdClass && (is_int($row->parent_oid) || is_numeric($row->parent_oid)) && (is_int($row->child_oid) || is_numeric($row->child_oid)));
-            $indexPartitionEdges[((int) $row->parent_oid).':'.((int) $row->child_oid)] = true;
+        foreach ($connection->select("select i.inhparent::bigint as parent_oid, i.inhrelid::bigint as child_oid, p.relkind::text as parent_kind, p.relname as parent_name, (pn.nspname = current_schema()) as parent_in_current_schema from pg_inherits i join pg_class p on p.oid = i.inhparent join pg_namespace pn on pn.oid = p.relnamespace join pg_class c on c.oid = i.inhrelid where p.relkind in ('p', 'I') and c.relispartition") as $row) {
+            assert($row instanceof stdClass && (is_int($row->parent_oid) || is_numeric($row->parent_oid)) && (is_int($row->child_oid) || is_numeric($row->child_oid)) && is_string($row->parent_kind) && is_string($row->parent_name));
+            $parentOid = (int) $row->parent_oid;
+            $childOid = (int) $row->child_oid;
+            $edge = $parentOid.':'.$childOid;
+
+            if ($row->parent_kind === 'p') {
+                $tablePartitionEdges[$edge] = true;
+            } else {
+                $indexPartitionEdges[$edge] = true;
+
+                if ((bool) $row->parent_in_current_schema) {
+                    $indexParents[$childOid] = $row->parent_name;
+                }
+            }
         }
 
         return [

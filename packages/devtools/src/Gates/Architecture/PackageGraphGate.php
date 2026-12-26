@@ -85,8 +85,8 @@ final readonly class PackageGraphGate implements QualityGate
             foreach ($this->walker->phpFiles($srcDir) as $file) {
                 $rel = $this->walker->relativePath($context->rootPath, $file);
                 $symbols = array_values(array_unique([
-                    ...$this->walker->importedSymbols($file),
                     ...$this->walker->referencedSymbols($file),
+                    ...$this->walker->importedSymbols($file),
                 ]));
                 foreach ($symbols as $fqcn) {
                     $target = $context->owners->ownerOfClass($fqcn);

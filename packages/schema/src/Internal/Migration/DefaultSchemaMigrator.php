@@ -69,28 +69,68 @@ final readonly class DefaultSchemaMigrator implements SchemaMigrator
         if ($scope === SchemaScope::Dedicated && $connection !== null) {
             throw new InvalidArgumentException('Dedicated schema sets run on their own connections.');
         }
+
         $sets = $this->sets->forScope(scope: $scope, includeModules: true);
         $groups = $this->groups(sets: $sets, connection: $connection);
-        $known = array_keys($this->migrator->getMigrationFiles(array_map(static fn (SchemaSet $set): string => $set->path, $this->sets->all())));
+        $knownSet = array_flip(array_keys($this->migrator->getMigrationFiles(
+            array_map(static fn (SchemaSet $set): string => $set->path, $this->sets->all()),
+        )));
+
         $result = [];
+
         foreach ($groups as $name => $group) {
-            $this->migrator->usingConnection($name, function () use ($group, $known, &$result): void {
+            $this->migrator->usingConnection($name, function () use ($group, $knownSet, &$result): void {
                 $repository = $this->migrator->getRepository();
                 $ran = $repository->repositoryExists() ? $repository->getRan() : [];
+                $ranSet = array_flip($ran);
+
+                /** @var list<array{file: string, prefix: string}> $unknownPool */
+                $unknownPool = [];
+
+                foreach ($ran as $ranFile) {
+                    if (! isset($knownSet[$ranFile]) && preg_match('/^\d{4}_\d{2}_\d{2}_(\d{2})\d{4}_/', $ranFile, $match) === 1) {
+                        $unknownPool[] = ['file' => $ranFile, 'prefix' => $match[1]];
+                    }
+                }
+
+                /** @var array<string, list<string>> $filesByPath */
+                $filesByPath = [];
+
                 foreach ($group as $set) {
-                    $files = array_keys($this->migrator->getMigrationFiles([$set->path]));
+                    $files = $filesByPath[$set->path] ??= array_keys($this->migrator->getMigrationFiles([$set->path]));
                     // Baseline names reserve a two-digit package prefix in the sequence component.
-                    $prefixes = [];
+                    /** @var array<string, true> $prefixSet */
+                    $prefixSet = [];
+                    $applied = [];
+                    $pending = [];
+
                     foreach ($files as $file) {
                         if (preg_match($this->baselinePattern, $file, $match) === 1 && isset($match[1])) {
-                            $prefixes[] = $match[1];
+                            $prefixSet[$match[1]] = true;
+                        }
+
+                        if (isset($ranSet[$file])) {
+                            $applied[] = $file;
+                        } else {
+                            $pending[] = $file;
                         }
                     }
-                    $unknown = array_values(array_filter(array_diff($ran, $known), static fn (string $file): bool => preg_match('/^\d{4}_\d{2}_\d{2}_(\d{2})\d{4}_/', $file, $match) === 1 && in_array($match[1], $prefixes, true)));
-                    $result[] = new SchemaMigrationStatus(set: $set, applied: array_values(array_intersect($files, $ran)), pending: array_values(array_diff($files, $ran)), unknown: $unknown);
+
+                    $unknown = [];
+
+                    if ($prefixSet !== [] && $unknownPool !== []) {
+                        foreach ($unknownPool as $entry) {
+                            if (isset($prefixSet[$entry['prefix']])) {
+                                $unknown[] = $entry['file'];
+                            }
+                        }
+                    }
+
+                    $result[] = new SchemaMigrationStatus(set: $set, applied: $applied, pending: $pending, unknown: $unknown);
                 }
             });
         }
+
         usort($result, static fn (SchemaMigrationStatus $a, SchemaMigrationStatus $b): int => strcmp($a->set->id(), $b->set->id()));
 
         return $result;

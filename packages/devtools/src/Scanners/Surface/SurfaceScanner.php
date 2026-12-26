@@ -11,6 +11,7 @@ use Packman\DevTools\Data\Surface\SourceType;
 use Packman\DevTools\Data\Surface\SurfaceDiagnostic;
 use Packman\DevTools\Data\Surface\SurfaceReport;
 use Packman\DevTools\Internal\Gates\GateFileWalker;
+use Packman\DevTools\Internal\Gates\GateRunCache;
 use PhpParser\Node;
 use PhpParser\Node\AttributeGroup;
 use PhpParser\Node\ComplexType;
@@ -52,6 +53,13 @@ final class SurfaceScanner
 
     public function scanPackage(string $packageName, string $srcDirectory): SurfaceReport
     {
+        $runCache = GateRunCache::current();
+        $cacheKey = $packageName."\0".$srcDirectory;
+
+        if ($runCache !== null && isset($runCache->surfaceReports[$cacheKey])) {
+            return $runCache->surfaceReports[$cacheKey];
+        }
+
         $types = $this->collectTypes($srcDirectory);
 
         /** @var array<string, bool> $strictInternalClasses */
@@ -156,7 +164,13 @@ final class SurfaceScanner
 
         ksort($symbols, SORT_STRING);
 
-        return new SurfaceReport($packageName, $symbols, $diagnostics);
+        $report = new SurfaceReport($packageName, $symbols, $diagnostics);
+
+        if ($runCache !== null) {
+            $runCache->surfaceReports[$cacheKey] = $report;
+        }
+
+        return $report;
     }
 
     /** @return list<SourceType> */

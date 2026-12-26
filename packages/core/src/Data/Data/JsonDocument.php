@@ -12,6 +12,8 @@ final readonly class JsonDocument
 {
     public function __construct(public string $canonicalJson)
     {
-        json_decode($canonicalJson, true, 512, JSON_THROW_ON_ERROR);
+        if (! json_validate($canonicalJson, 512)) {
+            json_decode($canonicalJson, true, 512, JSON_THROW_ON_ERROR);
+        }
     }
 }

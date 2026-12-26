@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Packman\Modules\Internal\Lifecycle;
 
+use Illuminate\Database\Connection;
 use Illuminate\Database\ConnectionResolverInterface;
+use Illuminate\Database\QueryException;
 use Packman\Attributes\Internal;
 use Packman\Modules\Contracts\Lifecycle\RecordsRegistrar;
 use Psr\Clock\ClockInterface;
@@ -32,26 +34,45 @@ final readonly class DatabaseRecordsRegistrar implements RecordsRegistrar
         OwnedSchemaGuard::assertValidClaim($recordType, $reference);
 
         $now = $this->clock->now()->format('Y-m-d H:i:s.u');
+        $encodedMeta = json_encode($meta, JSON_THROW_ON_ERROR);
+        $connection = $this->connections->connection($this->connection);
         $identity = ['module_name' => $module, 'record_type' => $recordType, 'reference' => $reference];
-        $table = $this->connections->connection($this->connection)->table($this->recordsTable);
 
-        // Re-claiming is idempotent (EnableHook retries): update meta in
-        // place, keep the original created_at so purge order stays stable.
-        if ($table->where($identity)->exists()) {
-            $table->where($identity)->update([
-                'meta' => json_encode($meta, JSON_THROW_ON_ERROR),
-                'updated_at' => $now,
-            ]);
+        // Re-claiming is idempotent (EnableHook retries): upsert updates meta and
+        // updated_at in place while preserving original created_at so purge order stays stable.
+        try {
+            $connection->table($this->recordsTable)->upsert(
+                values: [
+                    ...$identity,
+                    'meta' => $encodedMeta,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ],
+                uniqueBy: ['module_name', 'record_type', 'reference'],
+                update: ['meta', 'updated_at'],
+            );
+        } catch (QueryException $exception) {
+            if (! $connection instanceof Connection || $connection->getDriverName() !== 'sqlite'
+                || stripos($exception->getMessage(), 'ON CONFLICT') === false) {
+                throw $exception;
+            }
 
-            return;
+            $updated = $connection->table($this->recordsTable)
+                ->where($identity)
+                ->update([
+                    'meta' => $encodedMeta,
+                    'updated_at' => $now,
+                ]);
+
+            if ($updated === 0) {
+                $connection->table($this->recordsTable)->insert([
+                    ...$identity,
+                    'meta' => $encodedMeta,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+            }
         }
-
-        $table->insert([
-            ...$identity,
-            'meta' => json_encode($meta, JSON_THROW_ON_ERROR),
-            'created_at' => $now,
-            'updated_at' => $now,
-        ]);
     }
 
     public function release(string $module, string $recordType, string $reference): void

@@ -111,7 +111,9 @@ final readonly class DefinitionsCodec
             throw new LogicException("Refusing to decode class outside allowed namespaces: {$class}.");
         }
 
-        $reflection = new ReflectionClass($class);
+        /** @var array<class-string, ReflectionClass<object>> $reflections */
+        static $reflections = [];
+        $reflection = $reflections[$class] ??= new ReflectionClass($class);
 
         if (! $reflection->isUserDefined() || ! $reflection->isInstantiable() || $reflection->isEnum()) {
             throw new LogicException("Refusing to decode non-instantiable or internal class {$class}.");
@@ -139,6 +141,13 @@ final readonly class DefinitionsCodec
      */
     private function promoted(string $class, string $path): array
     {
+        /** @var array<class-string, array<string, ReflectionProperty>> $cache */
+        static $cache = [];
+
+        if (isset($cache[$class])) {
+            return $cache[$class];
+        }
+
         $reflection = new ReflectionClass($class);
         $constructor = $reflection->getConstructor();
         $promoted = [];
@@ -154,6 +163,6 @@ final readonly class DefinitionsCodec
             }
         }
 
-        return $promoted;
+        return $cache[$class] = $promoted;
     }
 }

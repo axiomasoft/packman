@@ -120,7 +120,7 @@ final class InstalledPackages
             return [];
         }
 
-        $key = $path."\0".hash('sha256', $raw);
+        $key = $path."\0".hash('xxh128', $raw);
 
         if (isset(self::$decoded[$key])) {
             return self::$decoded[$key];

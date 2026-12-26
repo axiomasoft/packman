@@ -114,10 +114,12 @@ final class ContributionChecks
         $this->problems[] = "PLUGIN_FOREIGN_NAMESPACE {$id} {$kind} {$class} is outside {$root}";
     }
 
+    private static ?string $coreRoot = null;
+
     /** @param ReflectionClass<object> $class */
     private function isCoreSpi(ReflectionClass $class): bool
     {
-        $core = dirname((string) new ReflectionClass(ExtensionPlugin::class)->getFileName(), 4).DIRECTORY_SEPARATOR;
+        $core = self::$coreRoot ??= dirname((string) new ReflectionClass(ExtensionPlugin::class)->getFileName(), 4).DIRECTORY_SEPARATOR;
 
         return str_starts_with($class->getName(), $this->coreNamespacePrefix)
             && str_starts_with((string) $class->getFileName(), $core)

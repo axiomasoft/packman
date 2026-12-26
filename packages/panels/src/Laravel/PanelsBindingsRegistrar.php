@@ -15,6 +15,7 @@ use Packman\Config\Laravel\ConfigSectionRegistration;
 use Packman\Foundation\Contracts\PackageRegistrar;
 use Packman\Modules\Contracts\Definition\ModuleDiscovery;
 use Packman\Modules\Contracts\Entities\EntityRegistry;
+use Packman\Modules\Contracts\Registry\CompiledRegistryStore;
 use Packman\Modules\Contracts\Registry\ModuleRegistry;
 use Packman\Panels\Contracts\Admission\PanelAdmissionGate;
 use Packman\Panels\Contracts\Admission\PanelAdmitter;
@@ -167,6 +168,12 @@ final class PanelsBindingsRegistrar implements PackageRegistrar
             }
         }
 
+        if (interface_exists(ModuleRegistry::class) && $app->bound(ModuleRegistry::class)) {
+            if (self::registerFromCompiledModules($app, $app->make(ModuleRegistry::class))) {
+                return;
+            }
+        }
+
         if (interface_exists(ModuleDiscovery::class) && $app->bound(ModuleDiscovery::class)) {
             self::registerFromModuleDiscovery($app, $app->make(ModuleDiscovery::class));
         }
@@ -183,6 +190,43 @@ final class PanelsBindingsRegistrar implements PackageRegistrar
                 PanelExtensionBridge::registerProviders($app, $plugin->facets->panelProviders);
             }
         }
+    }
+
+    private static function registerFromCompiledModules(Application $app, ModuleRegistry $registry): bool
+    {
+        $modules = $registry->all();
+
+        if ($modules === []) {
+            return interface_exists(CompiledRegistryStore::class)
+                && $app->bound(CompiledRegistryStore::class)
+                && $app->make(CompiledRegistryStore::class)->isAvailable()
+                && ! self::hasCustomModuleDiscovery($app);
+        }
+
+        if (! self::markSourceSeen($app, $registry)) {
+            return true;
+        }
+
+        foreach ($modules as $module) {
+            if ($module->panelProviders !== []) {
+                PanelExtensionBridge::registerProviders($app, $module->panelProviders);
+            }
+        }
+
+        return true;
+    }
+
+    private static function hasCustomModuleDiscovery(Application $app): bool
+    {
+        if (! interface_exists(ModuleDiscovery::class) || ! $app->bound(ModuleDiscovery::class)) {
+            return false;
+        }
+
+        if (! $app instanceof LaravelContainer) {
+            return false;
+        }
+
+        return ! $app->isAlias(ModuleDiscovery::class) || $app->resolved(ModuleDiscovery::class);
     }
 
     private static function registerFromModuleDiscovery(Application $app, ModuleDiscovery $discovery): void

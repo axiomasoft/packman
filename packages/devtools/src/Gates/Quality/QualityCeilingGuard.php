@@ -9,10 +9,12 @@ use Packman\DevTools\Contracts\Gates\QualityGate;
 use Packman\DevTools\Data\Gates\GateContext;
 use Packman\DevTools\Data\Gates\GateResult;
 use Packman\DevTools\Internal\Gates\GateFileWalker;
+use PhpParser\Node;
 use PhpParser\Node\Expr\Eval_;
 use PhpParser\Node\Expr\FuncCall;
 use PhpParser\Node\Name;
-use PhpParser\NodeFinder;
+use PhpParser\NodeTraverser;
+use PhpParser\NodeVisitorAbstract;
 
 /**
  * Enforces structural quality ceilings: zero eval(), zero debug dumps, zero extract(), zero inline phpstan-ignore suppressions in runtime src/.
@@ -20,8 +22,14 @@ use PhpParser\NodeFinder;
 #[Api(since: '1.0')]
 final readonly class QualityCeilingGuard implements QualityGate
 {
-    /** @var list<string> */
-    private const array FORBIDDEN_FUNCTIONS = ['dd', 'dump', 'var_dump', 'extract', 'compact'];
+    /** @var array<string, true> */
+    private const array FORBIDDEN_FUNCTIONS = [
+        'dd' => true,
+        'dump' => true,
+        'var_dump' => true,
+        'extract' => true,
+        'compact' => true,
+    ];
 
     private GateFileWalker $walker;
 
@@ -49,7 +57,6 @@ final readonly class QualityCeilingGuard implements QualityGate
     public function run(GateContext $context): GateResult
     {
         $violations = [];
-        $finder = new NodeFinder;
         $checked = 0;
 
         foreach ($context->config->packages as $package) {
@@ -57,17 +64,26 @@ final readonly class QualityCeilingGuard implements QualityGate
             foreach ($this->walker->phpFiles($srcDir) as $file) {
                 $checked++;
                 $rel = $this->walker->relativePath($context->rootPath, $file);
-                $lines = file($file);
-                $lineCount = is_array($lines) ? count($lines) : 0;
+                $raw = $this->walker->rawContents($file);
+
+                if ($raw === null) {
+                    continue;
+                }
+
+                $lineCount = $raw === ''
+                    ? 0
+                    : substr_count($raw, "\n") + (str_ends_with($raw, "\n") ? 0 : 1);
 
                 if ($lineCount > $this->maxFileLines) {
                     $violations[] = "[{$package->name}] {$rel} has {$lineCount} lines, exceeding ceiling {$this->maxFileLines}.";
                 }
 
-                $raw = file_get_contents($file);
-
-                if (! $package->devOnly && is_string($raw) && str_contains($raw, '@phpstan-ignore')) {
+                if (! $package->devOnly && str_contains($raw, '@phpstan-ignore')) {
                     $violations[] = "[{$package->name}] Inline @phpstan-ignore suppression forbidden in {$rel}.";
+                }
+
+                if (preg_match('/\b(?:eval|dd|dump|var_dump|extract|compact)\s*\(/i', $raw) !== 1) {
+                    continue;
                 }
 
                 $ast = $this->walker->parseAst($file);
@@ -76,18 +92,34 @@ final readonly class QualityCeilingGuard implements QualityGate
                     continue;
                 }
 
-                /** @var list<Eval_> $evals */
-                $evals = $finder->findInstanceOf($ast, Eval_::class);
-                foreach ($evals as $eval) {
-                    $violations[] = "[{$package->name}] Forbidden eval() in {$rel}:{$eval->getStartLine()}.";
-                }
+                $visitor = new class($package->name, $rel, self::FORBIDDEN_FUNCTIONS) extends NodeVisitorAbstract
+                {
+                    /** @var list<string> */
+                    public array $violations = [];
 
-                /** @var list<FuncCall> $calls */
-                $calls = $finder->findInstanceOf($ast, FuncCall::class);
-                foreach ($calls as $call) {
-                    if ($call->name instanceof Name && in_array(strtolower($call->name->toString()), self::FORBIDDEN_FUNCTIONS, true)) {
-                        $violations[] = "[{$package->name}] Forbidden {$call->name->toString()}() call in {$rel}:{$call->getStartLine()}.";
+                    /** @param array<string, true> $forbidden */
+                    public function __construct(
+                        private readonly string $packageName,
+                        private readonly string $rel,
+                        private readonly array $forbidden,
+                    ) {}
+
+                    public function enterNode(Node $node): ?int
+                    {
+                        if ($node instanceof Eval_) {
+                            $this->violations[] = "[{$this->packageName}] Forbidden eval() in {$this->rel}:{$node->getStartLine()}.";
+                        } elseif ($node instanceof FuncCall && $node->name instanceof Name && isset($this->forbidden[strtolower($node->name->toString())])) {
+                            $this->violations[] = "[{$this->packageName}] Forbidden {$node->name->toString()}() call in {$this->rel}:{$node->getStartLine()}.";
+                        }
+
+                        return null;
                     }
+                };
+
+                new NodeTraverser($visitor)->traverse($ast);
+
+                foreach ($visitor->violations as $violation) {
+                    $violations[] = $violation;
                 }
             }
         }

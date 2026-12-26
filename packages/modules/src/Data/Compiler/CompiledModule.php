@@ -33,6 +33,7 @@ final readonly class CompiledModule
      * @param  class-string|null  $onDisableHook
      * @param  class-string|null  $onPurgeHook
      * @param  class-string|null  $onUpgradeHook
+     * @param  list<class-string>  $panelProviders
      */
     public function __construct(
         public string $composerName,
@@ -45,6 +46,7 @@ final readonly class CompiledModule
         public ?string $onDisableHook = null,
         public ?string $onPurgeHook = null,
         public ?string $onUpgradeHook = null,
+        public array $panelProviders = [],
     ) {}
 
     public static function fromManifest(ModuleManifest $manifest): self
@@ -63,6 +65,7 @@ final readonly class CompiledModule
             onDisableHook: $manifest->onDisableHook,
             onPurgeHook: $manifest->onPurgeHook,
             onUpgradeHook: $manifest->onUpgradeHook,
+            panelProviders: $manifest->panelProviders,
         );
     }
 
@@ -82,13 +85,14 @@ final readonly class CompiledModule
             onDisableHook: $data['onDisableHook'] ?? null,
             onPurgeHook: $data['onPurgeHook'] ?? null,
             onUpgradeHook: $data['onUpgradeHook'] ?? null,
+            panelProviders: $data['panelProviders'] ?? [],
         );
     }
 
     /**
      * @param  array<string, mixed>  $data
      *
-     * @phpstan-assert array{composerName: string, title: ?string, tablePrefix: ?string, requires: list<array{kind: string, package: string, constraint: string}>, editions: array<string, list<string>>, components: list<class-string>, onEnableHook?: class-string|null, onDisableHook?: class-string|null, onPurgeHook?: class-string|null, onUpgradeHook?: class-string|null} $data
+     * @phpstan-assert array{composerName: string, title: ?string, tablePrefix: ?string, requires: list<array{kind: string, package: string, constraint: string}>, editions: array<string, list<string>>, components: list<class-string>, onEnableHook?: class-string|null, onDisableHook?: class-string|null, onPurgeHook?: class-string|null, onUpgradeHook?: class-string|null, panelProviders?: list<class-string>} $data
      */
     private static function assertPayload(array $data): void
     {
@@ -114,10 +118,15 @@ final readonly class CompiledModule
             $hook = $data[$key] ?? null;
             assert($hook === null || (is_string($hook) && (class_exists($hook) || interface_exists($hook))));
         }
+        $panelProviders = $data['panelProviders'] ?? [];
+        assert(is_array($panelProviders) && array_is_list($panelProviders));
+        foreach ($panelProviders as $provider) {
+            assert(is_string($provider) && (class_exists($provider) || interface_exists($provider)));
+        }
     }
 
     /**
-     * @return array{composerName: string, title: ?string, tablePrefix: ?string, requires: list<array{kind: string, package: string, constraint: string}>, editions: array<string, list<string>>, components: list<class-string>, onEnableHook: class-string|null, onDisableHook: class-string|null, onPurgeHook: class-string|null, onUpgradeHook: class-string|null}
+     * @return array{composerName: string, title: ?string, tablePrefix: ?string, requires: list<array{kind: string, package: string, constraint: string}>, editions: array<string, list<string>>, components: list<class-string>, onEnableHook: class-string|null, onDisableHook: class-string|null, onPurgeHook: class-string|null, onUpgradeHook: class-string|null, panelProviders: list<class-string>}
      */
     public function toArray(): array
     {
@@ -132,6 +141,7 @@ final readonly class CompiledModule
             'onDisableHook' => $this->onDisableHook,
             'onPurgeHook' => $this->onPurgeHook,
             'onUpgradeHook' => $this->onUpgradeHook,
+            'panelProviders' => $this->panelProviders,
         ];
     }
 }

@@ -34,7 +34,7 @@ final readonly class ExtensionOrdering
         $ordered = [];
 
         foreach ($grouped as $point => $items) {
-            $ordered = [...$ordered, ...($point === 'menu' ? $this->orderMenus($items) : $this->orderDefault($items))];
+            array_push($ordered, ...($point === 'menu' ? $this->orderMenus($items) : $this->orderDefault($items)));
         }
 
         return $ordered;

@@ -8,11 +8,9 @@ use Packman\Attributes\Internal;
 use Packman\Features\Data\FeatureFlagDefinition;
 use Packman\Modules\Contracts\Compiler\Extender;
 use Packman\Modules\Data\Compiler\CompiledEntityField;
-use Packman\Modules\Data\Compiler\CompiledRegistry;
 use Packman\Modules\Data\Compiler\CompiledSettingDefault;
 use Packman\Modules\Data\Compiler\NormalizedExtension;
 use Packman\Modules\Data\Entities\EntityDefinition;
-use Packman\Modules\Data\Entities\EntityField;
 use Packman\Modules\Data\Extenders\Api;
 use Packman\Modules\Data\Extenders\Filament;
 use Packman\Modules\Data\Extenders\Menu;
@@ -256,7 +254,7 @@ final readonly class CompiledSliceFilter
     {
         return array_map(
             static fn (CompiledEntityField $field): CompiledEntityField => new CompiledEntityField(
-                extender: CompiledRegistry::extenderFromArray(class: EntityField::class, data: CompiledRegistry::extenderToArray($field->extender)),
+                extender: clone $field->extender,
                 declaringModule: $field->declaringModule,
                 sleeping: $field->sleeping,
             ),
@@ -274,7 +272,7 @@ final readonly class CompiledSliceFilter
     public function detachExtenders(string $class, array $items): array
     {
         return array_map(
-            static fn (mixed $item): mixed => CompiledRegistry::extenderFromArray(class: $class, data: CompiledRegistry::extenderToArray($item)),
+            static fn (Extender $item): Extender => clone $item,
             $items,
         );
     }

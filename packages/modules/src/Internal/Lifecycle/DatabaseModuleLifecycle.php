@@ -491,7 +491,8 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
     /** @return list<string> */
     private function enabledDependents(string $module): array
     {
-        $dependents = [];
+        /** @var list<string> $candidates */
+        $candidates = [];
 
         foreach ($this->discovery->discover() as $manifest) {
             foreach ($manifest->requires as $dep) {
@@ -499,15 +500,29 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
                     continue;
                 }
 
-                if ($this->currentRow($manifest->composerName)?->state === ModuleState::Enabled->value) {
-                    $dependents[] = $manifest->composerName;
-                }
+                $candidates[] = $manifest->composerName;
 
                 break;
             }
         }
 
-        return $dependents;
+        if ($candidates === []) {
+            return [];
+        }
+
+        /** @var list<string> $enabled */
+        $enabled = $this->db()->table($this->modulesTable)
+            ->whereIn('name', array_values(array_unique($candidates)))
+            ->where('state', ModuleState::Enabled->value)
+            ->pluck('name')
+            ->all();
+
+        $enabledSet = array_fill_keys($enabled, true);
+
+        return array_values(array_filter(
+            $candidates,
+            static fn (string $candidate): bool => isset($enabledSet[$candidate]),
+        ));
     }
 
     private function purge(string $module, string $fromState, ContextScopeInterface $tenant): void

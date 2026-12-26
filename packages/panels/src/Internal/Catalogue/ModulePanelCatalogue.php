@@ -6,6 +6,7 @@ namespace Packman\Panels\Internal\Catalogue;
 
 use LogicException;
 use Packman\Attributes\Internal;
+use Packman\Modules\Contracts\Entities\EntityActivationLookup;
 use Packman\Modules\Contracts\Entities\EntityRegistry;
 use Packman\Modules\Contracts\Registry\ModuleRegistry;
 use Packman\Modules\Data\Entities\EntityDefinition;
@@ -58,10 +59,20 @@ final class ModulePanelCatalogue implements PanelCatalogue
             return [];
         }
 
-        return array_values(array_filter(array_map(
-            fn (PanelDescriptor $descriptor): ?PanelDescriptor => $this->visibleDescriptor(descriptor: $descriptor, context: $context, capabilities: $definition->capabilities),
-            $this->descriptors,
-        )));
+        /** @var array<string, bool> $activeByModule */
+        $activeByModule = [];
+        $visible = [];
+
+        foreach ($this->descriptors as $descriptor) {
+            $active = $activeByModule[$descriptor->owningModule]
+                ??= $this->modules->isActive(name: $descriptor->owningModule, ctx: $context->tenant);
+
+            if ($active && $this->supports(descriptor: $descriptor, capabilities: $definition->capabilities)) {
+                $visible[] = $descriptor;
+            }
+        }
+
+        return $visible;
     }
 
     public function access(PanelContext $context, PanelReference $panel): PanelAccess
@@ -96,16 +107,6 @@ final class ModulePanelCatalogue implements PanelCatalogue
         return $access;
     }
 
-    /** @param list<Capability> $capabilities */
-    private function visibleDescriptor(PanelDescriptor $descriptor, PanelContext $context, array $capabilities): ?PanelDescriptor
-    {
-        if (! $this->providerActive(descriptor: $descriptor, context: $context)) {
-            return null;
-        }
-
-        return $this->supports(descriptor: $descriptor, capabilities: $capabilities) ? $descriptor : null;
-    }
-
     private function providerActive(PanelDescriptor $descriptor, PanelContext $context): bool
     {
         return $this->modules->isActive(name: $descriptor->owningModule, ctx: $context->tenant);
@@ -130,6 +131,10 @@ final class ModulePanelCatalogue implements PanelCatalogue
         }
 
         $definition = $this->entities->get($entity->handle);
+
+        if ($this->entities instanceof EntityActivationLookup) {
+            return $this->entities->isEntityActive($entity->handle, $context->tenant) ? $definition : null;
+        }
 
         return in_array($definition, $this->entities->all($context->tenant), true) ? $definition : null;
     }

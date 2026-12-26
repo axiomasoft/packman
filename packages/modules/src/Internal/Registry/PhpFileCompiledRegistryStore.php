@@ -20,10 +20,17 @@ use RuntimeException;
 #[Internal]
 final class PhpFileCompiledRegistryStore implements CompiledRegistryStore
 {
+    /** @var array<string, array{meta: string, digest: ?string}> */
+    private static array $loadedStamp = [];
+
     /** @var array{modules: list<array<string, mixed>>, registry: array<array-key, mixed>}|null */
     private ?array $memoizedPayload = null;
 
-    private ?string $memoizedStamp = null;
+    private ?string $memoizedPath = null;
+
+    private ?string $memoizedMeta = null;
+
+    private ?string $memoizedDigest = null;
 
     /** @param  string|(Closure(): string)  $path */
     public function __construct(private readonly string|Closure $path) {}
@@ -47,23 +54,58 @@ final class PhpFileCompiledRegistryStore implements CompiledRegistryStore
     public function read(): ?array
     {
         $path = $this->path();
-        $stamp = $this->fileStamp($path);
+        $statInfo = $this->statRegularFile($path);
 
-        if ($stamp === null) {
-            $this->memoizedPayload = null;
-            $this->memoizedStamp = null;
+        if ($statInfo === null) {
+            if ($this->memoizedPath !== null) {
+                unset(self::$loadedStamp[$this->memoizedPath]);
+            }
+
+            $this->clearMemoized();
 
             return null;
         }
 
-        $cacheKey = $path.':'.$stamp;
+        $canonicalPath = $statInfo['canonical'];
+        $meta = $statInfo['meta'];
+        $sameSecondWindow = $statInfo['mtime'] >= time() - 1;
+        $digest = null;
 
-        if ($this->memoizedPayload !== null && $this->memoizedStamp === $cacheKey) {
-            return $this->memoizedPayload;
+        if ($this->memoizedPayload !== null && $this->memoizedPath === $canonicalPath && $this->memoizedMeta === $meta) {
+            if ($this->memoizedDigest === null && ! $sameSecondWindow) {
+                return $this->memoizedPayload;
+            }
+
+            $digest = self::contentDigest($path);
+
+            if ($this->memoizedDigest !== null && $digest === $this->memoizedDigest) {
+                return $this->memoizedPayload;
+            }
         }
 
-        // Always drop the OPcache entry before require so a redeploy is visible even when validate_timestamps=0.
-        self::invalidateOpcache($path);
+        $previous = self::$loadedStamp[$canonicalPath] ?? null;
+        $needsInvalidate = false;
+
+        if ($previous !== null) {
+            if ($previous['meta'] !== $meta) {
+                $needsInvalidate = true;
+            } elseif ($previous['digest'] !== null) {
+                $digest ??= self::contentDigest($path);
+
+                if ($digest !== $previous['digest']) {
+                    $needsInvalidate = true;
+                }
+            } elseif ($sameSecondWindow) {
+                $digest ??= self::contentDigest($path);
+                $needsInvalidate = true;
+            }
+        } elseif ($sameSecondWindow) {
+            $digest ??= self::contentDigest($path);
+        }
+
+        if ($needsInvalidate) {
+            self::invalidateOpcache($path);
+        }
 
         $data = require $path;
 
@@ -87,8 +129,14 @@ final class PhpFileCompiledRegistryStore implements CompiledRegistryStore
             'registry' => $data['registry'],
         ];
 
+        self::$loadedStamp[$canonicalPath] = [
+            'meta' => $meta,
+            'digest' => $digest,
+        ];
         $this->memoizedPayload = $payload;
-        $this->memoizedStamp = $cacheKey;
+        $this->memoizedPath = $canonicalPath;
+        $this->memoizedMeta = $meta;
+        $this->memoizedDigest = $digest;
 
         return $payload;
     }
@@ -147,12 +195,31 @@ final class PhpFileCompiledRegistryStore implements CompiledRegistryStore
             throw new RuntimeException(sprintf('Unable to move compiled registry into place [%s].', $path));
         }
 
-        $this->memoizedPayload = null;
-        $this->memoizedStamp = null;
+        $this->clearMemoized();
         self::invalidateOpcache($path);
+
+        $statInfo = $this->statRegularFile($path);
+
+        if ($statInfo !== null) {
+            self::$loadedStamp[$statInfo['canonical']] = [
+                'meta' => $statInfo['meta'],
+                'digest' => hash('xxh128', $contents),
+            ];
+        }
     }
 
-    private function fileStamp(string $path): ?string
+    private function clearMemoized(): void
+    {
+        $this->memoizedPayload = null;
+        $this->memoizedPath = null;
+        $this->memoizedMeta = null;
+        $this->memoizedDigest = null;
+    }
+
+    /**
+     * @return array{canonical: string, meta: string, mtime: int}|null
+     */
+    private function statRegularFile(string $path): ?array
     {
         clearstatcache(true, $path);
 
@@ -165,13 +232,29 @@ final class PhpFileCompiledRegistryStore implements CompiledRegistryStore
         }
 
         $stat = @stat($path);
-        $digest = @hash_file('sha256', $path);
 
-        if ($stat === false || $digest === false) {
+        if ($stat === false) {
             throw CompilationException::corruptArtifact($path.' cannot be read');
         }
 
-        return $stat['dev'].':'.$stat['ino'].':'.$stat['mtime'].':'.$stat['size'].':'.$digest;
+        $realPath = realpath($path);
+
+        return [
+            'canonical' => $realPath !== false ? $realPath : $path,
+            'meta' => $stat['dev'].':'.$stat['ino'].':'.$stat['mtime'].':'.$stat['size'],
+            'mtime' => $stat['mtime'],
+        ];
+    }
+
+    private static function contentDigest(string $path): string
+    {
+        $digest = @hash_file('xxh128', $path);
+
+        if ($digest === false) {
+            throw CompilationException::corruptArtifact($path.' cannot be read');
+        }
+
+        return $digest;
     }
 
     private static function invalidateOpcache(string $path): void

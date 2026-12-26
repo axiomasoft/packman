@@ -28,6 +28,8 @@ use PhpParser\Node\Stmt\ClassMethod;
 use PhpParser\Node\Stmt\Trait_;
 use PhpParser\Node\VariadicPlaceholder;
 use PhpParser\NodeFinder;
+use PhpParser\NodeTraverser;
+use PhpParser\NodeVisitorAbstract;
 
 /**
  * Validates unique error codes, URN problem prefixes, and ProblemDefinitionProvider completeness and runtime wiring.
@@ -99,6 +101,12 @@ final readonly class ErrorRegistryGate implements QualityGate
         $wired = [];
 
         foreach ($this->walker->phpFiles($srcDir) as $file) {
+            $raw = $this->walker->rawContents($file);
+
+            if ($raw === null || (! str_contains($raw, 'ProblemDefinitionProvider') && ! str_contains($raw, 'problemProviders') && ! str_contains($raw, 'ProblemDefinitions'))) {
+                continue;
+            }
+
             $resolved = $this->walker->resolvedAst($file);
 
             if ($resolved === null) {
@@ -106,10 +114,40 @@ final readonly class ErrorRegistryGate implements QualityGate
             }
 
             $rel = $this->walker->relativePath($rootPath, $file);
+            $visitor = new class extends NodeVisitorAbstract
+            {
+                /** @var list<Class_> */
+                public array $classes = [];
 
-            /** @var list<Class_> $classes */
-            $classes = $finder->findInstanceOf($resolved, Class_::class);
-            foreach ($classes as $class) {
+                /** @var list<Trait_> */
+                public array $traits = [];
+
+                /** @var list<StaticCall> */
+                public array $registerCalls = [];
+
+                public function enterNode(Node $node): ?int
+                {
+                    if ($node instanceof Class_) {
+                        $this->classes[] = $node;
+                    } elseif ($node instanceof Trait_) {
+                        $this->traits[] = $node;
+                    } elseif (
+                        $node instanceof StaticCall
+                        && $node->class instanceof Name
+                        && $node->class->toString() === ProblemDefinitions::class
+                        && $node->name instanceof Identifier
+                        && $node->name->toString() === 'register'
+                    ) {
+                        $this->registerCalls[] = $node;
+                    }
+
+                    return null;
+                }
+            };
+
+            new NodeTraverser($visitor)->traverse($resolved);
+
+            foreach ($visitor->classes as $class) {
                 if (! $class->isAbstract() && $this->implementsInterface($class->implements, ProblemDefinitionProvider::class)) {
                     $fqcn = $class->namespacedName?->toString();
 
@@ -123,24 +161,11 @@ final readonly class ErrorRegistryGate implements QualityGate
                 }
             }
 
-            /** @var list<Trait_> $traits */
-            $traits = $finder->findInstanceOf($resolved, Trait_::class);
-            foreach ($traits as $trait) {
+            foreach ($visitor->traits as $trait) {
                 $this->collectProblemProvidersMethodRefs($trait->stmts, $finder, $wired);
             }
 
-            /** @var list<StaticCall> $calls */
-            $calls = $finder->findInstanceOf($resolved, StaticCall::class);
-            foreach ($calls as $call) {
-                if (
-                    ! $call->class instanceof Name
-                    || $call->class->toString() !== ProblemDefinitions::class
-                    || ! $call->name instanceof Identifier
-                    || $call->name->toString() !== 'register'
-                ) {
-                    continue;
-                }
-
+            foreach ($visitor->registerCalls as $call) {
                 $providerExpr = $this->resolveArg($call->args, 2, 'provider');
 
                 if ($providerExpr instanceof Expr) {
