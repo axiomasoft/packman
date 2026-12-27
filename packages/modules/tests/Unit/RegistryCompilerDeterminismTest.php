@@ -227,3 +227,17 @@ it('round trips interface event class strings in compiled listeners', function (
     $compiled = new CompiledRegistry([], [], [], [], [], [], [], [], listeners: $listeners);
     expect(CompiledRegistry::fromArray($compiled->toArray())->listeners)->toBe($listeners);
 });
+
+it('detects tampering of runtime slices via the compiled registry fingerprint', function (): void {
+    $compiled = resolve(RegistryCompiler::class)->compile([
+        determinismManifest('example/alpha', 'aaa', 'aaa.thing', [
+            Permissions::group('thing', ['view'], 'app'),
+        ]),
+    ], []);
+
+    $tampered = $compiled->toArray();
+    $tampered['permissions'][0]['actions'] = ['view', 'delete', 'admin'];
+
+    expect(fn () => CompiledRegistry::fromArray($tampered))
+        ->toThrow(CompilationException::class, 'fingerprint mismatch');
+});

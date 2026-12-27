@@ -69,7 +69,7 @@ final class CrmModule extends ModuleDefinition implements WithConfiguration, Wit
     {
         return [
             'default_stage' => 'lead',
-            'webhook_secret' => 'crm-default-secret',
+            'webhook_secret' => null,
         ];
     }
 

@@ -9,13 +9,15 @@ use Packman\DevTools\Contracts\Gates\QualityGate;
 use Packman\DevTools\Data\Gates\GateContext;
 use Packman\DevTools\Data\Gates\GateResult;
 use Packman\DevTools\Internal\Gates\GateFileWalker;
+use PhpParser\Node;
 use PhpParser\Node\Expr\ArrayDimFetch;
 use PhpParser\Node\Expr\FuncCall;
 use PhpParser\Node\Expr\Variable;
 use PhpParser\Node\Name;
 use PhpParser\Node\Scalar\String_;
 use PhpParser\Node\Stmt\Global_;
-use PhpParser\NodeFinder;
+use PhpParser\NodeTraverser;
+use PhpParser\NodeVisitorAbstract;
 
 /**
  * Forbids raw superglobal access, global keyword usage, and ambient env() calls inside runtime src/.
@@ -23,17 +25,17 @@ use PhpParser\NodeFinder;
 #[Api(since: '1.0')]
 final readonly class RuntimeGlobalsGate implements QualityGate
 {
-    /** @var list<string> */
+    /** @var array<string, true> */
     private const array FORBIDDEN_SUPERGLOBALS = [
-        '_GET',
-        '_POST',
-        '_REQUEST',
-        '_COOKIE',
-        '_FILES',
-        '_SESSION',
-        '_ENV',
-        '_SERVER',
-        'GLOBALS',
+        '_GET' => true,
+        '_POST' => true,
+        '_REQUEST' => true,
+        '_COOKIE' => true,
+        '_FILES' => true,
+        '_SESSION' => true,
+        '_ENV' => true,
+        '_SERVER' => true,
+        'GLOBALS' => true,
     ];
 
     /** @var list<string> */
@@ -68,12 +70,17 @@ final readonly class RuntimeGlobalsGate implements QualityGate
     public function run(GateContext $context): GateResult
     {
         $violations = [];
-        $finder = new NodeFinder;
 
         foreach ($context->config->packages as $package) {
             $srcDir = $context->packageDirectory($package).'/src';
             foreach ($this->walker->phpFiles($srcDir) as $file) {
                 if ($package->devOnly && $this->isDevHarnessExempt($file)) {
+                    continue;
+                }
+
+                $raw = $this->walker->rawContents($file);
+
+                if ($raw === null || preg_match('/\b(?:global\b|env\s*\()|\$(?:_GET|_POST|_REQUEST|_COOKIE|_FILES|_SESSION|_ENV|_SERVER|GLOBALS)\b/i', $raw) !== 1) {
                     continue;
                 }
 
@@ -86,42 +93,51 @@ final readonly class RuntimeGlobalsGate implements QualityGate
                 $rel = $this->walker->relativePath($context->rootPath, $file);
                 $isLaravelCliProbe = str_contains(str_replace('\\', '/', $file), '/Laravel/');
 
-                /** @var list<Global_> $globals */
-                $globals = $finder->findInstanceOf($ast, Global_::class);
-                foreach ($globals as $globalStmt) {
-                    $violations[] = sprintf('[%s] Forbidden `global` declaration in %s:%d.', $package->name, $rel, $globalStmt->getStartLine());
-                }
+                $visitor = new class($package->name, $rel, $isLaravelCliProbe, self::FORBIDDEN_SUPERGLOBALS) extends NodeVisitorAbstract
+                {
+                    /** @var list<string> */
+                    public array $violations = [];
 
-                /** @var list<FuncCall> $funcs */
-                $funcs = $finder->findInstanceOf($ast, FuncCall::class);
-                foreach ($funcs as $func) {
-                    if ($func->name instanceof Name && strtolower($func->name->toString()) === 'env') {
-                        $violations[] = sprintf('[%s] Ambient env() call in %s:%d.', $package->name, $rel, $func->getStartLine());
+                    /** @var array<int, true> */
+                    private array $exemptArgvVars = [];
+
+                    /** @param array<string, true> $forbiddenSuperglobals */
+                    public function __construct(
+                        private readonly string $packageName,
+                        private readonly string $rel,
+                        private readonly bool $isLaravelCliProbe,
+                        private readonly array $forbiddenSuperglobals,
+                    ) {}
+
+                    public function enterNode(Node $node): ?int
+                    {
+                        if ($node instanceof Global_) {
+                            $this->violations[] = sprintf('[%s] Forbidden `global` declaration in %s:%d.', $this->packageName, $this->rel, $node->getStartLine());
+                        } elseif ($node instanceof FuncCall && $node->name instanceof Name && strtolower($node->name->toString()) === 'env') {
+                            $this->violations[] = sprintf('[%s] Ambient env() call in %s:%d.', $this->packageName, $this->rel, $node->getStartLine());
+                        } elseif (
+                            $this->isLaravelCliProbe
+                            && $node instanceof ArrayDimFetch
+                            && $node->var instanceof Variable
+                            && $node->var->name === '_SERVER'
+                            && $node->dim instanceof String_
+                            && $node->dim->value === 'argv'
+                        ) {
+                            $this->exemptArgvVars[spl_object_id($node->var)] = true;
+                        } elseif ($node instanceof Variable && is_string($node->name) && isset($this->forbiddenSuperglobals[$node->name])) {
+                            if ($node->name !== '_SERVER' || ! isset($this->exemptArgvVars[spl_object_id($node)])) {
+                                $this->violations[] = sprintf('[%s] Direct superglobal $%s access in %s:%d.', $this->packageName, $node->name, $this->rel, $node->getStartLine());
+                            }
+                        }
+
+                        return null;
                     }
-                }
+                };
 
-                /** @var list<ArrayDimFetch> $fetches */
-                $fetches = $finder->findInstanceOf($ast, ArrayDimFetch::class);
-                /** @var array<int, true> $reportedArgvLines */
-                $reportedArgvLines = [];
-                foreach ($fetches as $fetch) {
-                    if ($isLaravelCliProbe && $fetch->var instanceof Variable && $fetch->var->name === '_SERVER' && $fetch->dim instanceof String_ && $fetch->dim->value === 'argv') {
-                        $reportedArgvLines[$fetch->var->getStartLine()] = true;
-                    }
-                }
+                new NodeTraverser($visitor)->traverse($ast);
 
-                /** @var list<Variable> $variables */
-                $variables = $finder->findInstanceOf($ast, Variable::class);
-                foreach ($variables as $variable) {
-                    if (! is_string($variable->name) || ! in_array($variable->name, self::FORBIDDEN_SUPERGLOBALS, true)) {
-                        continue;
-                    }
-
-                    if ($variable->name === '_SERVER' && isset($reportedArgvLines[$variable->getStartLine()])) {
-                        continue;
-                    }
-
-                    $violations[] = sprintf('[%s] Direct superglobal $%s access in %s:%d.', $package->name, $variable->name, $rel, $variable->getStartLine());
+                foreach ($visitor->violations as $violation) {
+                    $violations[] = $violation;
                 }
             }
         }

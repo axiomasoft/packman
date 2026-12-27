@@ -16,10 +16,25 @@ use Packman\Plugins\Exceptions\Graph\MissingExtensionException;
 #[Internal]
 final readonly class ExtensionRegistry implements Extensions
 {
+    /** @var array<class-string, array<string, SlotContribution>> */
+    private array $handlersBySlotKey;
+
     public function __construct(
         private FrozenContributions $graph,
         private Container $container,
-    ) {}
+    ) {
+        $index = [];
+
+        foreach ($graph->slotContributions() as $slot => $contributions) {
+            foreach ($contributions as $contribution) {
+                if ($contribution->key !== null && ! isset($index[$slot][$contribution->key])) {
+                    $index[$slot][$contribution->key] = $contribution;
+                }
+            }
+        }
+
+        $this->handlersBySlotKey = $index;
+    }
 
     /**
      * @param  class-string  $slot
@@ -63,13 +78,9 @@ final readonly class ExtensionRegistry implements Extensions
      */
     public function handler(string $slot, string $key): object
     {
-        foreach ($this->contributions($slot) as $contribution) {
-            if ($contribution->key === $key) {
-                return $this->make($slot, $contribution);
-            }
-        }
+        $contribution = $this->handlersBySlotKey[$slot][$key] ?? throw MissingExtensionException::handler($slot, $key);
 
-        throw MissingExtensionException::handler($slot, $key);
+        return $this->make($slot, $contribution);
     }
 
     /**
@@ -80,13 +91,9 @@ final readonly class ExtensionRegistry implements Extensions
      */
     public function handlerClass(string $slot, string $key): string
     {
-        foreach ($this->contributions($slot) as $contribution) {
-            if ($contribution->key === $key) {
-                return $contribution->implementation;
-            }
-        }
+        $contribution = $this->handlersBySlotKey[$slot][$key] ?? throw MissingExtensionException::handler($slot, $key);
 
-        throw MissingExtensionException::handler($slot, $key);
+        return $contribution->implementation;
     }
 
     /**

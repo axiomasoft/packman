@@ -9,8 +9,6 @@ use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Events\Dispatcher as EventDispatcher;
 use Illuminate\Database\Connection;
 use Illuminate\Database\ConnectionResolverInterface;
-use Illuminate\Database\Migrations\Migration;
-use Illuminate\Database\Migrations\Migrator;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use LogicException;
@@ -21,6 +19,7 @@ use Packman\Context\Contracts\ContextScopeInterface;
 use Packman\Context\Exceptions\ScopeUnavailableException;
 use Packman\Features\Contracts\FeatureFlagsInterface;
 use Packman\Modules\Contracts\Definition\ModuleDiscovery;
+use Packman\Modules\Contracts\Lifecycle\LifecycleLockStrategy;
 use Packman\Modules\Contracts\Lifecycle\ModuleActivationGate;
 use Packman\Modules\Contracts\Lifecycle\ModuleLifecycle;
 use Packman\Modules\Contracts\Lifecycle\RecordsRegistrar;
@@ -41,9 +40,8 @@ use Packman\Modules\Exceptions\Lifecycle\MissingDependencyException;
 use Packman\Modules\Exceptions\Lifecycle\ModuleEnableFailedException;
 use Packman\Modules\Exceptions\Lifecycle\ModuleUpgradeFailedException;
 use Packman\Modules\Exceptions\Registry\ModuleNotFound;
-use Packman\Modules\ModulesServiceProvider;
+use Packman\Modules\Laravel\LifecycleRegistrar;
 use Psr\Clock\ClockInterface;
-use stdClass;
 use Throwable;
 
 /**
@@ -64,10 +62,10 @@ use Throwable;
  * sync with the real schema.
  *
  * `$codeVersions`/`$migrationPaths` (composer name → value) are populated from
- * `vendor/composer/installed.json` by {@see ModulesServiceProvider},
+ * `vendor/composer/installed.json` and registered schema sets by {@see LifecycleRegistrar},
  * so real deploys run each module's migrations; tests inject them directly.
  *
- * @internal spec: B-10 §3.3/§5.1/§5.3/§5.4, B-10 §7.3 п.3, AC-11, D40, AC-7, D41
+ * @internal spec: B-10 §3.3/§5.1/§5.3/§5.4, B-10 §7.3 item 3, AC-11, D40, AC-7, D41
  */
 #[Internal]
 final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
@@ -81,6 +79,12 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
     public const string DDL_MODE_RUNTIME = 'runtime_ddl';
 
     public const string DDL_MODE_SCHEMA_SET_MANAGED = 'schema_set_managed';
+
+    private ModuleSchemaPurger $schemaPurger;
+
+    private ModuleMigrationRunner $migrationRunner;
+
+    private LifecycleLockStrategy $lockStrategy;
 
     /**
      * @param  array<string, string>  $codeVersions
@@ -99,7 +103,7 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
         private EventDispatcher $events,
         private ClockInterface $clock,
         private array $codeVersions = [],
-        private array $migrationPaths = [],
+        array $migrationPaths = [],
         private ?string $connection = null,
         private ?ActorResolverInterface $actorResolver = null,
         private string $lockKey = 'modules:lifecycle-graph',
@@ -107,10 +111,32 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
         private string $recordsTable = self::RECORDS_TABLE,
         private string $lifecycleLogTable = self::LOG_TABLE,
         private string $ddlMode = self::DDL_MODE_RUNTIME,
+        ?LifecycleLockStrategy $lockStrategy = null,
+        private string $defaultEdition = 'standard',
     ) {
         if (! in_array($this->ddlMode, [self::DDL_MODE_RUNTIME, self::DDL_MODE_SCHEMA_SET_MANAGED], true)) {
             throw new InvalidArgumentException(sprintf('Unsupported ddl_mode [%s].', $this->ddlMode));
         }
+
+        $this->lockStrategy = $lockStrategy ?? new PortableLifecycleLockStrategy(
+            modulesTable: $this->modulesTable,
+            ddlMode: $this->ddlMode,
+        );
+
+        $this->schemaPurger = new ModuleSchemaPurger(
+            connections: $this->connections,
+            connection: $this->connection,
+            recordsTable: $this->recordsTable,
+        );
+        $this->migrationRunner = new ModuleMigrationRunner(
+            container: $this->container,
+            connections: $this->connections,
+            events: $this->events,
+            records: $this->records,
+            migrationPaths: $migrationPaths,
+            connection: $this->connection,
+            recordsTable: $this->recordsTable,
+        );
     }
 
     private function isSchemaSetManaged(): bool
@@ -140,12 +166,14 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
         return $this->clock->now()->format('Y-m-d H:i:s.u');
     }
 
-    public function enable(string $module, string $edition = 'standard', bool $cascade = false): void
+    public function enable(string $module, ?string $edition = null, bool $cascade = false): void
     {
+        $effectiveEdition = $edition ?? $this->defaultEdition;
         $compiled = $this->registry->get($module); // ModuleNotFound if not a deployed module
         $tenant = $this->requireTenantContext();
 
-        $this->db()->transaction(function () use ($module, $edition, $cascade, $tenant, $compiled): void {
+        $this->db()->transaction(function () use ($module, $effectiveEdition, $cascade, $tenant, $compiled): void {
+            $edition = $effectiveEdition;
             $this->lock($module);
 
             $current = $this->currentRow($module);
@@ -370,7 +398,7 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
 
             $this->db()->table($this->modulesTable)->where('name', $module)->update([
                 'version' => $codeVersion,
-                'schema_version' => $migration['ran'] !== [] ? end($migration['ran']) : $current->schema_version,
+                'schema_version' => $migration['ran'] !== [] ? end($migration['ran']) : $current->schemaVersion,
                 'updated_at' => $this->timestamp(),
             ]);
 
@@ -391,7 +419,7 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
 
             // Reconcile the ownership registry with the real schema: drop claims
             // whose table/column/index vanished out of band.
-            $this->reconcileClaims($module);
+            $this->migrationRunner->reconcileClaims($module);
 
             $current = $this->currentRow($module);
 
@@ -401,11 +429,11 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
 
             // Legal exit from the `purged` dead end: reset the module to
             // `available` so a fresh enable() re-runs its migrations from
-            // scratch ("purged → enabled: как первый"). Forgetting the
-            // migration history is what makes that re-run actually apply the DDL
-            // again instead of skipping it as already-ran.
+            // scratch ("purged → enabled behaves like first install"). Forgetting
+            // the migration history is what makes that re-run actually apply the
+            // DDL again instead of skipping it as already-ran.
             if (! $this->isSchemaSetManaged()) {
-                $this->forgetModuleMigrations($module);
+                $this->migrationRunner->forget($module);
             }
             $this->db()->table($this->recordsTable)->where('module_name', $module)->delete();
             $this->db()->table($this->modulesTable)->where('name', $module)->delete();
@@ -418,7 +446,7 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
         $codeVersion = $this->codeVersion($module);
 
         if ($current === null) {
-            return new ModuleStatus(name: $module, state: ModuleState::Available, codeVersion: $codeVersion, dbVersion: null, pendingUpgrade: false, edition: 'standard');
+            return new ModuleStatus(name: $module, state: ModuleState::Available, codeVersion: $codeVersion, dbVersion: null, pendingUpgrade: false, edition: $this->defaultEdition);
         }
 
         return new ModuleStatus(
@@ -435,24 +463,14 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
 
     private function lock(string $module): void
     {
-        $this->db()->statement('select pg_advisory_xact_lock(hashtext(?))', [$this->lockKey]);
-        $this->db()->statement('select pg_advisory_xact_lock(hashtext(?))', [$module]);
+        $this->lockStrategy->acquire($this->db(), $this->lockKey, $module);
     }
 
-    /** @return (stdClass&object{state: string, version: string, schema_version: string|null, edition: string})|null */
-    private function currentRow(string $module): ?object
+    private function currentRow(string $module): ?ModuleRow
     {
         $row = $this->db()->table($this->modulesTable)->where('name', $module)->first();
 
-        if ($row !== null) {
-            assert(is_string($row->state));
-            assert(is_string($row->version));
-            assert(is_string($row->schema_version) || $row->schema_version === null);
-            assert(is_string($row->edition));
-        }
-
-        /** @var (stdClass&object{state: string, version: string, schema_version: string|null, edition: string})|null $row Columns checked against the owned mod_modules schema above. */
-        return $row;
+        return $row !== null ? ModuleRow::fromRecord($row) : null;
     }
 
     private function ensureDependencyEnabled(string $module, string $target, bool $cascade): void
@@ -473,7 +491,8 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
     /** @return list<string> */
     private function enabledDependents(string $module): array
     {
-        $dependents = [];
+        /** @var list<string> $candidates */
+        $candidates = [];
 
         foreach ($this->discovery->discover() as $manifest) {
             foreach ($manifest->requires as $dep) {
@@ -481,15 +500,29 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
                     continue;
                 }
 
-                if ($this->currentRow($manifest->composerName)?->state === ModuleState::Enabled->value) {
-                    $dependents[] = $manifest->composerName;
-                }
+                $candidates[] = $manifest->composerName;
 
                 break;
             }
         }
 
-        return $dependents;
+        if ($candidates === []) {
+            return [];
+        }
+
+        /** @var list<string> $enabled */
+        $enabled = $this->db()->table($this->modulesTable)
+            ->whereIn('name', array_values(array_unique($candidates)))
+            ->where('state', ModuleState::Enabled->value)
+            ->pluck('name')
+            ->all();
+
+        $enabledSet = array_fill_keys($enabled, true);
+
+        return array_values(array_filter(
+            $candidates,
+            static fn (string $candidate): bool => isset($enabledSet[$candidate]),
+        ));
     }
 
     private function purge(string $module, string $fromState, ContextScopeInterface $tenant): void
@@ -505,42 +538,9 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
         $context = new ModuleRuntimeContext(module: $module, tenant: $tenant, records: $this->records);
         $this->invokeHook(hookClass: $this->manifestFor($module)->onPurgeHook, context: $context);
 
-        $droppedTables = [];
-
-        if (! $this->isSchemaSetManaged()) {
-            // Tear every owned object down in REVERSE creation order (`seq`,
-            // not the clock), across ALL claim types, so FK children drop
-            // before parents and no schema object (table/column/index) is orphaned.
-            $claims = $this->db()->table($this->recordsTable)
-                ->where('module_name', $module)
-                ->orderByDesc('seq')
-                ->get(['record_type', 'reference']);
-
-            $ownedTables = [];
-
-            foreach ($claims as $claim) {
-                assert(is_string($claim->reference));
-
-                if ($claim->record_type === 'table') {
-                    $ownedTables[$claim->reference] = true;
-                }
-            }
-
-            foreach ($claims as $claim) {
-                assert(is_string($claim->reference));
-                match ($claim->record_type) {
-                    'table' => $this->dropOwnedTable(module: $module, table: $claim->reference, ownedTables: $ownedTables, droppedTables: $droppedTables),
-                    'column' => $this->dropOwnedColumn($claim->reference),
-                    'index' => $this->dropOwnedIndex(module: $module, index: $claim->reference),
-                    // role/permission/menu/setting/seed/blueprint/feature_flag/other
-                    // are logical claims with no core-owned schema sink in P1 (roles
-                    // are aut_* in P2, menus land later): their teardown is the
-                    // PurgeHook above + the ownership-row delete below. They carry no
-                    // information_schema footprint, so the "0 orphans" AC still holds.
-                    default => null,
-                };
-            }
-        }
+        $droppedTables = $this->isSchemaSetManaged()
+            ? []
+            : $this->schemaPurger->purgeOwnedObjects($module);
 
         $this->db()->table($this->recordsTable)->where('module_name', $module)->delete();
 
@@ -554,223 +554,6 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
         ]);
 
         $this->db()->afterCommit(fn () => $this->events->dispatch(new ModulePurged(module: $module, droppedTables: $droppedTables)));
-    }
-
-    /**
-     * @param  array<string, true>  $ownedTables
-     * @param  list<string>  $droppedTables
-     */
-    private function dropOwnedTable(string $module, string $table, array $ownedTables, array &$droppedTables): void
-    {
-        $relation = $this->db()->selectOne(
-            'select current_schema() as schema_name, c.relkind::text as kind from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relname = ? and n.nspname = current_schema()',
-            [$table],
-        );
-
-        if ($relation instanceof stdClass && $relation->kind === 'p') {
-            assert(is_string($relation->schema_name));
-            $this->db()->statement(sprintf(
-                'LOCK TABLE %s.%s IN ACCESS EXCLUSIVE MODE',
-                $this->quoteIdentifier($relation->schema_name),
-                $this->quoteIdentifier($table),
-            ));
-
-            $descendants = $this->db()->select(
-                "with recursive descendants as (
-                    select i.inhrelid as oid
-                    from pg_inherits i
-                    join pg_class p on p.oid = i.inhparent
-                    join pg_namespace pn on pn.oid = p.relnamespace
-                    join pg_class c on c.oid = i.inhrelid
-                    where p.relname = ?
-                      and p.relkind = 'p'
-                      and pn.nspname = current_schema()
-                      and c.relispartition
-                    union
-                    select i.inhrelid as oid
-                    from pg_inherits i
-                    join descendants d on d.oid = i.inhparent
-                    join pg_class c on c.oid = i.inhrelid
-                    where c.relispartition
-                )
-                select cn.nspname as schema_name, c.relname as name, current_schema() as current_schema
-                from descendants d
-                join pg_class c on c.oid = d.oid
-                join pg_namespace cn on cn.oid = c.relnamespace",
-                [$table],
-            );
-
-            foreach ($descendants as $descendant) {
-                assert($descendant instanceof stdClass && is_string($descendant->schema_name) && is_string($descendant->name) && is_string($descendant->current_schema));
-
-                if (
-                    $descendant->schema_name !== $descendant->current_schema
-                    || ! isset($ownedTables[$descendant->name])
-                    || $this->isClaimedByAnotherModule($module, 'table', $descendant->name)
-                ) {
-                    throw new LogicException(sprintf(
-                        'Cannot purge module [%s]: partitioned table [%s] has unowned partition [%s.%s].',
-                        $module,
-                        $table,
-                        $descendant->schema_name,
-                        $descendant->name,
-                    ));
-                }
-            }
-        }
-
-        $this->db()->getSchemaBuilder()->dropIfExists($table);
-        $droppedTables[] = $table;
-    }
-
-    private function dropOwnedColumn(string $reference): void
-    {
-        [$table, $column] = array_pad(explode('.', $reference, 2), 2, null);
-
-        if ($table === null || $column === null) {
-            return;
-        }
-
-        $this->db()->statement(sprintf('ALTER TABLE %s DROP COLUMN IF EXISTS %s', $this->quoteIdentifier($table), $this->quoteIdentifier($column)));
-    }
-
-    private function dropOwnedIndex(string $module, string $index): void
-    {
-        $relation = $this->db()->selectOne(
-            'select i.relkind::text as kind, tn.nspname as table_schema, t.relname as table_name
-            from pg_class i
-            join pg_index ix on ix.indexrelid = i.oid
-            join pg_class t on t.oid = ix.indrelid
-            join pg_namespace tn on tn.oid = t.relnamespace
-            join pg_namespace n on n.oid = i.relnamespace
-            where i.relname = ?
-              and n.nspname = current_schema()',
-            [$index],
-        );
-
-        if ($relation instanceof stdClass && $relation->kind === 'I') {
-            assert(is_string($relation->table_schema) && is_string($relation->table_name));
-            $this->db()->statement(sprintf(
-                'LOCK TABLE %s.%s IN ACCESS EXCLUSIVE MODE',
-                $this->quoteIdentifier($relation->table_schema),
-                $this->quoteIdentifier($relation->table_name),
-            ));
-
-            $descendants = $this->db()->select(
-                "with recursive descendants as (
-                    select i.inhrelid as oid
-                    from pg_inherits i
-                    join pg_class p on p.oid = i.inhparent
-                    join pg_namespace pn on pn.oid = p.relnamespace
-                    join pg_class c on c.oid = i.inhrelid
-                    where p.relname = ?
-                      and p.relkind = 'I'
-                      and pn.nspname = current_schema()
-                      and c.relispartition
-                    union
-                    select i.inhrelid as oid
-                    from pg_inherits i
-                    join descendants d on d.oid = i.inhparent
-                    join pg_class c on c.oid = i.inhrelid
-                    where c.relispartition
-                )
-                select cn.nspname as schema_name, c.relname as name, current_schema() as current_schema
-                from descendants d
-                join pg_class c on c.oid = d.oid
-                join pg_namespace cn on cn.oid = c.relnamespace",
-                [$index],
-            );
-
-            foreach ($descendants as $descendant) {
-                assert($descendant instanceof stdClass && is_string($descendant->schema_name) && is_string($descendant->name) && is_string($descendant->current_schema));
-
-                if (
-                    $descendant->schema_name !== $descendant->current_schema
-                    || $this->isClaimedByAnotherModule($module, 'index', $descendant->name)
-                ) {
-                    throw new LogicException(sprintf(
-                        'Cannot purge module [%s]: partitioned index [%s] has unowned partition index [%s.%s].',
-                        $module,
-                        $index,
-                        $descendant->schema_name,
-                        $descendant->name,
-                    ));
-                }
-            }
-        }
-
-        $this->db()->statement(sprintf('DROP INDEX IF EXISTS %s', $this->quoteIdentifier($index)));
-    }
-
-    private function isClaimedByAnotherModule(string $module, string $recordType, string $reference): bool
-    {
-        return $this->db()->table($this->recordsTable)
-            ->where('record_type', $recordType)
-            ->where('reference', $reference)
-            ->where('module_name', '!=', $module)
-            ->exists();
-    }
-
-    private function quoteIdentifier(string $identifier): string
-    {
-        return '"'.str_replace('"', '""', $identifier).'"';
-    }
-
-    private function reconcileClaims(string $module): void
-    {
-        $objects = new ModuleMigrationClaims(connection: $this->db(), records: $this->records, events: $this->container->make('events'), recordsTable: $this->recordsTable)->schemaObjects();
-
-        $claims = $this->db()->table($this->recordsTable)
-            ->where('module_name', $module)
-            ->whereIn('record_type', ['table', 'column', 'index'])
-            ->get(['record_type', 'reference']);
-
-        foreach ($claims as $claim) {
-            assert(is_string($claim->reference));
-            $reference = $claim->reference;
-
-            $exists = match ($claim->record_type) {
-                'table' => isset($objects['tables'][$reference]),
-                'column' => isset($objects['columns'][$reference]),
-                'index' => isset($objects['indexes'][$reference]),
-                default => true,
-            };
-
-            if ($exists) {
-                continue;
-            }
-
-            $this->db()->table($this->recordsTable)
-                ->where('module_name', $module)
-                ->where('record_type', $claim->record_type)
-                ->where('reference', $reference)
-                ->delete();
-        }
-    }
-
-    private function forgetModuleMigrations(string $module): void
-    {
-        $path = $this->migrationPaths[$module] ?? null;
-
-        if ($path === null) {
-            return;
-        }
-
-        $names = array_map(
-            static fn (string $file): string => basename($file, '.php'),
-            (($files = glob(rtrim($path, '/').'/*.php')) === false ? [] : $files),
-        );
-
-        if ($names !== []) {
-            /** @var Migrator $migrator */
-            $migrator = $this->container->make('migrator');
-            $migrator->usingConnection($this->connection ?? $this->connections->getDefaultConnection(), static function () use ($migrator, $names): void {
-                $repository = $migrator->getRepository();
-                foreach ($names as $name) {
-                    $repository->delete((object) ['migration' => $name]);
-                }
-            });
-        }
     }
 
     private function invokeHook(?string $hookClass, ModuleRuntimeContext $context): void
@@ -795,47 +578,14 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
         throw new ModuleNotFound($module);
     }
 
-    /**
-     * Runs every pending migration under the module's registered migrations
-     * path via Laravel's own migrator/repository, wrapping each migration in a
-     * schema-diff that auto-claims the tables/columns/indexes it creates
-     * ({@see ModuleMigrationClaims}) — no hand-written claim() in migrations.
-     *
-     * @return array{ran: list<string>, error: ?Throwable}
-     */
+    /** @return array{ran: list<string>, error: ?Throwable} */
     private function runModuleMigrations(string $module): array
     {
         if ($this->isSchemaSetManaged()) {
             return ['ran' => [], 'error' => null];
         }
 
-        $path = $this->migrationPaths[$module] ?? null;
-
-        if ($path === null) {
-            return ['ran' => [], 'error' => null];
-        }
-
-        /** @var Migrator $migrator */
-        $migrator = $this->container->make('migrator');
-
-        return $migrator->usingConnection($this->connection ?? $this->connections->getDefaultConnection(), function () use ($migrator, $path, $module): array {
-            $repository = $migrator->getRepository();
-
-            if (! $repository->repositoryExists()) {
-                $repository->createRepository();
-            }
-
-            $before = $repository->getRan();
-
-            $claims = new ModuleMigrationClaims(connection: $this->db(), records: $this->records, events: $this->container->make('events'), recordsTable: $this->recordsTable);
-            $error = $claims->run(moduleForMigration: static fn (Migration $migration): string => $module, run: static function () use ($migrator, $path): void {
-                $migrator->run([$path]);
-            });
-
-            $after = $repository->getRan();
-
-            return ['ran' => array_values(array_diff($after, $before)), 'error' => $error];
-        });
+        return $this->migrationRunner->run($module);
     }
 
     private function codeVersion(string $module): string
@@ -844,10 +594,10 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
     }
 
     /** @param  list<string>  $migrationsRun */
-    private function upsertModuleRow(string $module, ?object $current, ModuleState $state, string $edition, array $migrationsRun): void
+    private function upsertModuleRow(string $module, ?ModuleRow $current, ModuleState $state, string $edition, array $migrationsRun): void
     {
         $now = $this->timestamp();
-        $schemaVersion = $migrationsRun !== [] ? end($migrationsRun) : ($current->schema_version ?? null);
+        $schemaVersion = $migrationsRun !== [] ? end($migrationsRun) : ($current?->schemaVersion);
 
         if ($current !== null) {
             $this->db()->table($this->modulesTable)->where('name', $module)->update([
@@ -888,7 +638,7 @@ final readonly class DatabaseModuleLifecycle implements ModuleLifecycle
      * transaction, so the append-only row count in `mod_lifecycle_log` is a
      * monotonic per-account registry version bumped atomically with the state
      * change. The hot-path cache keys off that count
-     * ({@see ModulesServiceProvider::registryVersion()}), so a
+     * ({@see DatabaseModuleStateReader::versionFor()}), so a
      * transition here invalidates every process's/node's cached enabled-set
      * without any forget(). Removing a log() call therefore un-bumps the epoch
      * and leaves other processes serving a stale enabled-set.

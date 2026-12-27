@@ -11,6 +11,7 @@ use Illuminate\Pipeline\Pipeline;
 use Illuminate\Routing\Route;
 use Illuminate\Routing\Router;
 use Packman\Attributes\Internal;
+use Packman\Filament\Internal\Surface\FilamentContext;
 
 /**
  * Defers resolution of the `packman.panel` middleware alias until request handling so alias registration order during boot cannot drop panel middleware.
@@ -36,15 +37,17 @@ final readonly class DispatchPanelMiddleware
 
         $target = $this->router->getMiddleware()[self::ALIAS] ?? null;
 
-        if ($target === null) {
-            return $next($request);
-        }
-
         if ($target instanceof Closure) {
             return $target($request, $next, $guardPanel);
         }
 
-        if (! is_string($target) || $target === '') {
+        $class = is_string($target) ? trim(explode(':', $target, 2)[0]) : '';
+
+        if ($class === '') {
+            if ($guardPanel !== '' && self::isEnforcedPanel()) {
+                abort(403);
+            }
+
             return $next($request);
         }
 
@@ -117,5 +120,10 @@ final readonly class DispatchPanelMiddleware
         }
 
         return false;
+    }
+
+    private static function isEnforcedPanel(): bool
+    {
+        return (FilamentContext::serving() ?? FilamentContext::current())?->enforced() === true;
     }
 }

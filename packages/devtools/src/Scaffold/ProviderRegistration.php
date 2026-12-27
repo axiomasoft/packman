@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Packman\DevTools\Scaffold;
 
+use InvalidArgumentException;
 use Packman\Attributes\Api;
 use PhpParser\Node\Expr\Array_;
 use PhpParser\Node\Expr\ClassConstFetch;
@@ -47,6 +48,8 @@ final class ProviderRegistration
         return json_encode($decoded, JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n";
     }
 
+    private const string FQCN_PATTERN = '/\A[A-Za-z_\x80-\xff][A-Za-z0-9_\x80-\xff]*(?:\\\\[A-Za-z_\x80-\xff][A-Za-z0-9_\x80-\xff]*)*\z/';
+
     /**
      * Inserts `$provider::class` into a nested literal PHP array (`return [...]`) along `$keyPath`,
      * preserving comments and indentation. Returns `$source` unchanged when already listed, or `null`
@@ -56,6 +59,12 @@ final class ProviderRegistration
      */
     public static function registerInPhpArray(string $source, array $keyPath, string $provider): ?string
     {
+        $cleanProvider = ltrim($provider, '\\');
+
+        if ($cleanProvider === '' || preg_match(self::FQCN_PATTERN, $cleanProvider) !== 1) {
+            throw new InvalidArgumentException("Invalid PHP provider class name [{$provider}].");
+        }
+
         $tokens = [];
         $offset = 0;
 
@@ -102,7 +111,6 @@ final class ProviderRegistration
         }
 
         [$open, $close, $key] = $current;
-        $cleanProvider = ltrim($provider, '\\');
         $context = self::resolvePhpSourceContext($source, $keyPath, $cleanProvider);
 
         if ($context['alreadyRegistered']) {

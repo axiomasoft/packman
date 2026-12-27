@@ -9,6 +9,7 @@ use Packman\DevTools\Contracts\Gates\QualityGate;
 use Packman\DevTools\Data\Gates\GateContext;
 use Packman\DevTools\Data\Gates\GateResult;
 use Packman\DevTools\Internal\Gates\GateFileWalker;
+use PhpParser\Node;
 use PhpParser\Node\Arg;
 use PhpParser\Node\ArgPlaceholder;
 use PhpParser\Node\Expr\New_;
@@ -17,7 +18,8 @@ use PhpParser\Node\Identifier;
 use PhpParser\Node\Name;
 use PhpParser\Node\Scalar\String_;
 use PhpParser\Node\VariadicPlaceholder;
-use PhpParser\NodeFinder;
+use PhpParser\NodeTraverser;
+use PhpParser\NodeVisitorAbstract;
 
 /**
  * Verifies module/plugin extension contracts, manifest declarations, and composer extra.packman wiring.
@@ -55,7 +57,6 @@ final readonly class ExtensionContractGate implements QualityGate
     {
         $violations = [];
         $checkedManifests = 0;
-        $finder = new NodeFinder;
 
         foreach ($context->config->packages as $package) {
             $composer = $context->readComposerJson($package);
@@ -70,6 +71,12 @@ final readonly class ExtensionContractGate implements QualityGate
 
             $srcDir = $context->packageDirectory($package).'/src';
             foreach ($this->walker->phpFiles($srcDir) as $file) {
+                $raw = $this->walker->rawContents($file);
+
+                if ($raw === null || (! str_contains($raw, 'PluginManifest') && ! str_contains($raw, 'ModuleManifest'))) {
+                    continue;
+                }
+
                 $ast = $this->walker->parseAst($file);
 
                 if ($ast === null) {
@@ -77,35 +84,54 @@ final readonly class ExtensionContractGate implements QualityGate
                 }
 
                 $rel = $this->walker->relativePath($context->rootPath, $file);
+                $visitor = new class extends NodeVisitorAbstract
+                {
+                    /** @var list<New_> */
+                    public array $pluginManifests = [];
 
-                /** @var list<New_> $news */
-                $news = $finder->findInstanceOf($ast, New_::class);
-                foreach ($news as $newExpr) {
-                    if ($newExpr->class instanceof Name && $newExpr->class->getLast() === 'PluginManifest') {
-                        $idArg = $this->resolveArg($newExpr->args, 0, 'id');
+                    /** @var list<StaticCall> */
+                    public array $moduleManifests = [];
 
-                        if ($idArg instanceof String_) {
-                            $checkedManifests++;
+                    public function enterNode(Node $node): ?int
+                    {
+                        if ($node instanceof New_ && $node->class instanceof Name && $node->class->getLast() === 'PluginManifest') {
+                            $this->pluginManifests[] = $node;
+                        } elseif (
+                            $node instanceof StaticCall
+                            && $node->class instanceof Name
+                            && $node->class->getLast() === 'ModuleManifest'
+                            && $node->name instanceof Identifier
+                            && $node->name->toString() === 'make'
+                        ) {
+                            $this->moduleManifests[] = $node;
+                        }
 
-                            if (preg_match(self::PLUGIN_ID_PATTERN, $idArg->value) !== 1) {
-                                $violations[] = "[{$package->name}] Invalid PluginManifest id '{$idArg->value}' in {$rel}:{$newExpr->getStartLine()}.";
-                            }
+                        return null;
+                    }
+                };
+
+                new NodeTraverser($visitor)->traverse($ast);
+
+                foreach ($visitor->pluginManifests as $newExpr) {
+                    $idArg = $this->resolveArg($newExpr->args, 0, 'id');
+
+                    if ($idArg instanceof String_) {
+                        $checkedManifests++;
+
+                        if (preg_match(self::PLUGIN_ID_PATTERN, $idArg->value) !== 1) {
+                            $violations[] = "[{$package->name}] Invalid PluginManifest id '{$idArg->value}' in {$rel}:{$newExpr->getStartLine()}.";
                         }
                     }
                 }
 
-                /** @var list<StaticCall> $calls */
-                $calls = $finder->findInstanceOf($ast, StaticCall::class);
-                foreach ($calls as $call) {
-                    if ($call->class instanceof Name && $call->class->getLast() === 'ModuleManifest' && $call->name instanceof Identifier && $call->name->toString() === 'make') {
-                        $nameArg = $this->resolveArg($call->args, 0, 'composerName');
+                foreach ($visitor->moduleManifests as $call) {
+                    $nameArg = $this->resolveArg($call->args, 0, 'composerName');
 
-                        if ($nameArg instanceof String_) {
-                            $checkedManifests++;
+                    if ($nameArg instanceof String_) {
+                        $checkedManifests++;
 
-                            if (preg_match(self::COMPOSER_NAME_PATTERN, $nameArg->value) !== 1) {
-                                $violations[] = "[{$package->name}] Invalid ModuleManifest composerName '{$nameArg->value}' in {$rel}:{$call->getStartLine()}.";
-                            }
+                        if (preg_match(self::COMPOSER_NAME_PATTERN, $nameArg->value) !== 1) {
+                            $violations[] = "[{$package->name}] Invalid ModuleManifest composerName '{$nameArg->value}' in {$rel}:{$call->getStartLine()}.";
                         }
                     }
                 }
@@ -128,6 +154,6 @@ final readonly class ExtensionContractGate implements QualityGate
 
         $positional = $args[$position] ?? null;
 
-        return $positional instanceof Arg ? $positional->value : null;
+        return $positional instanceof Arg && $positional->name === null ? $positional->value : null;
     }
 }

@@ -57,3 +57,26 @@ it('keeps scaffold writes and stub reads inside their own directories', function
         rmdir($root);
     }
 });
+
+it('rejects null bytes and symlinks on direct ScaffoldRunner::write() calls', function (): void {
+    $root = sys_get_temp_dir().'/packman-scaffold-direct-'.bin2hex(random_bytes(8));
+    $targetFile = $root.'/real.txt';
+    $linkFile = $root.'/link.txt';
+    mkdir($root, 0755, true);
+    file_put_contents($targetFile, 'original');
+    symlink($targetFile, $linkFile);
+
+    try {
+        expect(fn () => (new ScaffoldRunner)->write([
+            ['target' => $root."/bad\0.txt", 'file' => new GeneratedFile('bad.txt', 'x')],
+        ]))->toThrow(RuntimeException::class, 'null byte')
+            ->and(fn () => (new ScaffoldRunner)->write([
+                ['target' => $linkFile, 'file' => new GeneratedFile('link.txt', 'pwn', overwrite: true)],
+            ]))->toThrow(RuntimeException::class, 'symbolic link')
+            ->and((string) file_get_contents($targetFile))->toBe('original');
+    } finally {
+        @unlink($linkFile);
+        @unlink($targetFile);
+        @rmdir($root);
+    }
+});

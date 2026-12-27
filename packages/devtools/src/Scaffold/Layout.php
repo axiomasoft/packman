@@ -6,9 +6,10 @@ namespace Packman\DevTools\Scaffold;
 
 use InvalidArgumentException;
 use Packman\Attributes\Api;
+use Packman\DevTools\Contracts\Scaffold\ScaffoldProfile;
 
 /**
- * Generates file trees for all 4 supported package profiles: php-library, laravel-package, packman-plugin, packman-module.
+ * Generates file trees for the 4 built-in package profiles and any registered custom {@see ScaffoldProfile} extensions.
  */
 #[Api(since: '1.0')]
 final readonly class Layout
@@ -21,13 +22,56 @@ final readonly class Layout
         'packman-module',
     ];
 
+    public const string DEFAULT_MIGRATION_TIMESTAMP = '2026_11_01_000001';
+
     private const string IDENTIFIER_SEGMENT = '/\A[A-Z][A-Za-z0-9]*\z/';
+
+    private const string TIMESTAMP_PATTERN = '/\A\d{4}_\d{2}_\d{2}_\d{6}\z/';
 
     private StubStore $stubs;
 
-    public function __construct(?StubStore $stubs = null)
-    {
+    /** @var array<string, ScaffoldProfile> */
+    private array $customProfiles;
+
+    private string $migrationTimestamp;
+
+    /**
+     * @param  list<ScaffoldProfile>  $customProfiles
+     */
+    public function __construct(
+        ?StubStore $stubs = null,
+        array $customProfiles = [],
+        ?string $migrationTimestamp = null,
+    ) {
         $this->stubs = $stubs ?? new StubStore(StubStore::defaultRoot());
+
+        $indexed = [];
+
+        foreach ($customProfiles as $profile) {
+            $name = $profile->descriptor()->name;
+
+            if ($name === '') {
+                throw new InvalidArgumentException('Custom scaffold profile name cannot be empty.');
+            }
+
+            $indexed[$name] = $profile;
+        }
+
+        $this->customProfiles = $indexed;
+
+        $timestamp = $migrationTimestamp ?? self::DEFAULT_MIGRATION_TIMESTAMP;
+
+        if (preg_match(self::TIMESTAMP_PATTERN, $timestamp) !== 1) {
+            throw new InvalidArgumentException("Invalid migration timestamp [{$timestamp}]; expected YYYY_MM_DD_HHMMSS.");
+        }
+
+        $this->migrationTimestamp = $timestamp;
+    }
+
+    /** @return list<string> */
+    public function profiles(): array
+    {
+        return array_values(array_unique([...self::PROFILES, ...array_keys($this->customProfiles)]));
     }
 
     public static function relative(string $basePath, string $path): string
@@ -91,25 +135,34 @@ final readonly class Layout
 
     public function descriptor(string $profile): ProfileDescriptor
     {
+        if (isset($this->customProfiles[$profile])) {
+            return $this->customProfiles[$profile]->descriptor();
+        }
+
         return match ($profile) {
             'php-library' => new ProfileDescriptor('php-library', 'Framework-agnostic PHP library with Contracts/Data/Internal separation.', ['Contracts', 'Data', 'Enums', 'Exceptions', 'Internal']),
             'laravel-package' => new ProfileDescriptor('laravel-package', 'Laravel package with slim ServiceProvider and PackageRegistrar.', ['Contracts', 'Data', 'Enums', 'Exceptions', 'Internal', 'Laravel']),
             'packman-plugin' => new ProfileDescriptor('packman-plugin', 'Stateless Packman code plugin implementing ExtensionPlugin + WithConfiguration.', ['Contracts', 'Data', 'Internal', 'Laravel']),
             'packman-module' => new ProfileDescriptor('packman-module', 'DB-backed Packman module extending ModuleDefinition and composing With* facets.', ['Contracts', 'Data', 'Internal', 'Laravel', 'Schema']),
-            default => throw new InvalidArgumentException("Unknown scaffold profile [{$profile}]. Supported: ".implode(', ', self::PROFILES)),
+            default => throw new InvalidArgumentException("Unknown scaffold profile [{$profile}]. Supported: ".implode(', ', $this->profiles())),
         };
     }
 
     /** @return list<GeneratedFile> */
     public function filesFor(string $profile, Place $place, bool $overwrite = false, bool $minimal = false): array
     {
+        $vars = $this->variablesFor($profile, $place);
+
+        if (isset($this->customProfiles[$profile])) {
+            return $this->customProfiles[$profile]->files($place, $this->stubs, $vars, $overwrite, $minimal);
+        }
+
         $this->descriptor($profile);
 
         if ($minimal && ! in_array($profile, ['packman-module', 'packman-plugin'], true)) {
             throw new InvalidArgumentException('--minimal applies to packman-module and packman-plugin.');
         }
 
-        $vars = $this->variablesFor($profile, $place);
         $base = $place->relativeDirectory;
         $composerStub = $minimal && $profile === 'packman-module' ? "{$profile}/minimal/composer.json.stub" : "{$profile}/composer.json.stub";
 
@@ -159,10 +212,10 @@ final readonly class Layout
                 new GeneratedFile("{$base}/src/{$place->classPrefix}Module.php", $this->stubs->render('packman-module/src/Module.php.stub', $vars), $overwrite),
                 new GeneratedFile("{$base}/src/Laravel/{$place->classPrefix}ServiceProvider.php", $this->stubs->render('packman-module/src/ServiceProvider.php.stub', $vars), $overwrite),
                 new GeneratedFile("{$base}/src/Schema/ModuleSchemaSetProvider.php", $this->stubs->render('packman-module/src/Schema/ModuleSchemaSetProvider.php.stub', $vars), $overwrite),
-                new GeneratedFile("{$base}/database/migrations/tenant/2026_11_01_000001_create_{$place->tablePrefix}_records_table.php", $this->stubs->render('packman-module/database/migrations/tenant/create_table.php.stub', $vars), $overwrite),
+                new GeneratedFile("{$base}/database/migrations/tenant/{$this->migrationTimestamp}_create_{$place->tablePrefix}_records_table.php", $this->stubs->render('packman-module/database/migrations/tenant/create_table.php.stub', $vars), $overwrite),
                 new GeneratedFile("{$base}/tests/Feature/{$place->classPrefix}ModuleTest.php", $this->stubs->render('packman-module/tests/Feature/ModuleContractTest.php.stub', $vars), $overwrite),
             ],
-            default => throw new InvalidArgumentException("Unknown scaffold profile [{$profile}]. Supported: ".implode(', ', self::PROFILES)),
+            default => throw new InvalidArgumentException("Unknown scaffold profile [{$profile}]. Supported: ".implode(', ', $this->profiles())),
         };
     }
 
@@ -180,6 +233,7 @@ final readonly class Layout
             'table_prefix' => $place->tablePrefix,
             'plugin_id' => $place->pluginId,
             'config_key' => $place->slug,
+            'migration_timestamp' => $this->migrationTimestamp,
         ];
     }
 }

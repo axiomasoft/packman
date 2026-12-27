@@ -155,3 +155,27 @@ it('fingerprints the installed packman package versions', function (): void {
     expect($versions)->toHaveKey('axiomasoft/packman')
         ->and($versions['axiomasoft/packman'])->toBe(InstalledVersions::getVersion('axiomasoft/packman').'@'.InstalledVersions::getReference('axiomasoft/packman'));
 });
+
+it('verifies top-level fingerprint with hash_equals in DefinitionsCache::readEntry()', function (): void {
+    $dir = sys_get_temp_dir().'/packman-cache-entry-'.bin2hex(random_bytes(8));
+    $cache = new DefinitionsCache($dir.'/packman.php');
+    $entry = new readonly class('entry-key-1', 'ok')
+    {
+        public function __construct(public string $key, public string $status) {}
+    };
+    $wrapper = new readonly class($entry)
+    {
+        public function __construct(public object $graph) {}
+    };
+
+    try {
+        $cache->write($wrapper, 'top-fp-1');
+
+        expect($cache->readEntry('graph', 'entry-key-1', 'top-fp-1'))->toEqual($entry)
+            ->and($cache->readEntry('graph', 'entry-key-1', 'wrong-fp'))->toBeNull()
+            ->and($cache->readEntry('graph', 'wrong-key', 'top-fp-1'))->toBeNull();
+    } finally {
+        $cache->clear();
+        @rmdir($dir);
+    }
+});

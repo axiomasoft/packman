@@ -92,8 +92,9 @@ final readonly class DefinitionsCache
     public function read(string $fingerprint): mixed
     {
         $data = $this->data();
+        $stored = $data['fingerprint'] ?? null;
 
-        if ($data === null || ($data['fingerprint'] ?? null) !== $fingerprint) {
+        if ($data === null || ! is_string($stored) || ! hash_equals($fingerprint, $stored)) {
             return null;
         }
 
@@ -105,16 +106,23 @@ final readonly class DefinitionsCache
     }
 
     /**
-     * Reads a cached sub-entry under a top-level envelope key (e.g. a compiled plugin graph).
+     * Reads a cached sub-entry under a top-level envelope key (e.g. a compiled plugin graph) after verifying the top-level fingerprint.
      */
-    public function readEntry(string $argumentKey, string $expectedKey): mixed
+    public function readEntry(string $argumentKey, string $expectedKey, string $expectedFingerprint): mixed
     {
         $data = $this->data();
+        $storedFingerprint = $data['fingerprint'] ?? null;
+
+        if ($data === null || ! is_string($storedFingerprint) || ! hash_equals($expectedFingerprint, $storedFingerprint)) {
+            return null;
+        }
+
         $definitions = $data['definitions'] ?? null;
         $args = is_array($definitions) ? ($definitions['a'] ?? null) : null;
         $encoded = is_array($args) ? ($args[$argumentKey] ?? null) : null;
+        $entryKey = is_array($encoded) && is_array($encoded['a'] ?? null) ? ($encoded['a']['key'] ?? null) : null;
 
-        if (! is_array($encoded) || ! is_array($encoded['a'] ?? null) || ($encoded['a']['key'] ?? null) !== $expectedKey) {
+        if (! is_array($encoded) || ! is_string($entryKey) || ! hash_equals($expectedKey, $entryKey)) {
             return null;
         }
 
@@ -128,6 +136,9 @@ final readonly class DefinitionsCache
     /** Encode, prove the round trip, then replace the file atomically. */
     public function write(mixed $definitions, string $fingerprint): void
     {
+        if (is_link($this->path)) {
+            throw new LogicException("Refusing to write cache through symlink {$this->path}.");
+        }
         $encoded = $this->codec->encode($definitions);
 
         if ($this->codec->encode($this->codec->decode($encoded)) !== $encoded) {
@@ -271,7 +282,7 @@ final readonly class DefinitionsCache
     /** @return array<string, mixed>|null */
     private function data(): ?array
     {
-        if (! is_file($this->path)) {
+        if (is_link($this->path) || ! is_file($this->path)) {
             return null;
         }
 

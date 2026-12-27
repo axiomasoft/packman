@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Packman\DevTools\Internal\Gates\GateFileWalker;
+use Packman\DevTools\Internal\Gates\GateRunCache;
 use PhpParser\Node\Name\FullyQualified;
 use PhpParser\Node\Scalar\String_;
 use PhpParser\Node\Stmt;
@@ -166,6 +167,44 @@ it('does not reuse a null parse after an empty file gains contents', function ()
 
         expect((new GateFileWalker)->parseAst($path))->not->toBeNull()
             ->and((new GateFileWalker)->internalSymbols($path))->toBe(['Demo\\Secret']);
+    });
+});
+
+it('shares read-only ASTs inside GateRunCache::run() and clears the cache completely when the run finishes or throws', function (): void {
+    gateWalkerCacheWithFile(gateWalkerCacheSecretSource(), function (string $path): void {
+        expect(GateRunCache::current())->toBeNull();
+
+        $walker = new GateFileWalker;
+        $capturedCache = null;
+
+        GateRunCache::run(function (GateRunCache $cache) use ($walker, $path, &$capturedCache): void {
+            $capturedCache = $cache;
+            $firstAst = $walker->parseAst($path);
+            $secondAst = $walker->parseAst($path);
+            $resolvedFirst = $walker->resolvedAst($path);
+            $resolvedSecond = $walker->resolvedAst($path);
+
+            expect(GateRunCache::current())->toBe($cache)
+                ->and($firstAst)->toBe($secondAst)
+                ->and($resolvedFirst)->toBe($resolvedSecond)
+                ->and($walker->internalSymbols($path))->toBe(['Demo\\Secret'])
+                ->and($cache->parsedAsts)->toHaveKey($path)
+                ->and($cache->resolvedAsts)->toHaveKey($path);
+        });
+
+        expect(GateRunCache::current())->toBeNull()
+            ->and($capturedCache)->toBeInstanceOf(GateRunCache::class)
+            ->and($capturedCache->parsedAsts)->toBe([])
+            ->and($capturedCache->resolvedAsts)->toBe([])
+            ->and($capturedCache->rawContents)->toBe([]);
+
+        expect(static function (): void {
+            GateRunCache::run(static function (): never {
+                throw new RuntimeException('boom');
+            });
+        })->toThrow(RuntimeException::class, 'boom');
+
+        expect(GateRunCache::current())->toBeNull();
     });
 });
 

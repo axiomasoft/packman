@@ -32,7 +32,9 @@ final class RefusesSurfaceCalls
 
         $owner = FilamentContext::ownerOf($component);
 
-        if (is_array($owner) && $context->excludes('resources', $owner[0])) {
+        abort_unless(is_array($owner), 403);
+
+        if ($context->excludes('resources', $owner[0])) {
             return;
         }
 
@@ -41,7 +43,9 @@ final class RefusesSurfaceCalls
             403,
         );
         abort_unless(FilamentContext::relationResource($component::class) !== null, 403);
-        abort_unless($component::canViewForRecord($component->getOwnerRecord(), $component->getPageClass()), 403);
+        abort_unless($owner[1]::class === $owner[0]::getModel() && $owner[1]->getKey() !== null, 403);
+        abort_unless(FilamentGate::resource($owner[0], 'view', $owner[1])->allowed(), 403);
+        abort_unless($component::canViewForRecord($owner[1], $component->getPageClass()), 403);
     }
 
     public function __invoke(object $component): void

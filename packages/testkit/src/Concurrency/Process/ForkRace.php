@@ -16,7 +16,7 @@ final class ForkRace
     /**
      * @param  callable(int): mixed  $worker
      */
-    public static function run(int $workers, callable $worker): RaceOutcome
+    public static function run(int $workers, callable $worker, int $timeoutSeconds = Concurrency::DEFAULT_TIMEOUT_SECONDS): RaceOutcome
     {
         $startedAt = hrtime(true);
         $tasks = [];
@@ -25,7 +25,7 @@ final class ForkRace
             $tasks[] = static fn (): mixed => $worker($i);
         }
 
-        $outcomes = Concurrency::run($tasks);
+        $outcomes = Concurrency::run($tasks, $timeoutSeconds);
         $elapsedMs = (hrtime(true) - $startedAt) / 1_000_000.0;
 
         $results = [];

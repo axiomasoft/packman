@@ -26,10 +26,12 @@ use Packman\DevTools\Gates\Quality\NamingGate;
 use Packman\DevTools\Gates\Quality\PackageDocsGate;
 use Packman\DevTools\Gates\Quality\QualityCeilingGuard;
 use Packman\DevTools\Gates\Quality\ZeroLeakageGate;
+use Packman\DevTools\Internal\Gates\GateRunCache;
 use Packman\DevTools\Internal\ProjectAutoload;
+use RuntimeException;
 
 /**
- * Executes the 18 registered Packman quality gates against a monorepo workspace.
+ * Executes registered and configured Packman quality gates against a monorepo workspace.
  */
 #[Api(since: '1.0')]
 final readonly class GateRunner
@@ -72,34 +74,66 @@ final readonly class GateRunner
 
     /**
      * @param  list<string>  $onlyIds
+     * @param  list<string>  $skipIds
      * @return list<GateResult>
      */
-    public function run(string $rootPath, array $onlyIds = []): array
+    public function run(string $rootPath, array $onlyIds = [], array $skipIds = []): array
     {
-        return ProjectAutoload::run($rootPath, fn (): array => $this->inspect($rootPath, $onlyIds));
+        return ProjectAutoload::run($rootPath, fn (): array => $this->inspect($rootPath, $onlyIds, $skipIds));
     }
 
     /**
      * @param  list<string>  $onlyIds
+     * @param  list<string>  $skipIds
      * @return list<GateResult>
      */
-    private function inspect(string $rootPath, array $onlyIds): array
+    private function inspect(string $rootPath, array $onlyIds, array $skipIds): array
     {
-        $config = $this->manifestReader->read($rootPath);
-        $context = new GateContext($rootPath, $config, new OwnersCatalogue($config));
+        return GateRunCache::run(function () use ($rootPath, $onlyIds, $skipIds): array {
+            $config = $this->manifestReader->read($rootPath);
+            $context = new GateContext($rootPath, $config, new OwnersCatalogue($config));
 
-        $results = [];
-        foreach ($this->gates as $gate) {
-            if ($onlyIds !== [] && ! in_array($gate->id(), $onlyIds, true)) {
-                continue;
+            $gates = $this->gates;
+            $seenIds = [];
+
+            foreach ($gates as $gate) {
+                $seenIds[$gate->id()] = true;
             }
 
-            $started = hrtime(true);
-            $result = $gate->run($context);
-            $elapsedMs = (hrtime(true) - $started) / 1_000_000.0;
-            $results[] = $result->withDuration($elapsedMs);
-        }
+            foreach ($config->customGateClasses() as $gateClass) {
+                if (! class_exists($gateClass) || ! is_subclass_of($gateClass, QualityGate::class)) {
+                    throw new RuntimeException(sprintf('Custom gate [%s] must exist and implement %s.', $gateClass, QualityGate::class));
+                }
 
-        return $results;
+                $customGate = new $gateClass;
+
+                if (isset($seenIds[$customGate->id()])) {
+                    throw new RuntimeException(sprintf('Duplicate quality gate id [%s] from custom gate [%s].', $customGate->id(), $gateClass));
+                }
+
+                $seenIds[$customGate->id()] = true;
+                $gates[] = $customGate;
+            }
+
+            $disabledIds = array_values(array_unique([...$config->disabledGateIds(), ...$skipIds]));
+
+            $results = [];
+            foreach ($gates as $gate) {
+                if (in_array($gate->id(), $disabledIds, true)) {
+                    continue;
+                }
+
+                if ($onlyIds !== [] && ! in_array($gate->id(), $onlyIds, true)) {
+                    continue;
+                }
+
+                $started = hrtime(true);
+                $result = $gate->run($context);
+                $elapsedMs = (hrtime(true) - $started) / 1_000_000.0;
+                $results[] = $result->withDuration($elapsedMs);
+            }
+
+            return $results;
+        });
     }
 }

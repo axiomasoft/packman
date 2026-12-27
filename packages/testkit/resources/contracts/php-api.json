@@ -385,6 +385,26 @@
                     ],
                     "return": "void",
                     "doc": []
+                },
+                "resetSqliteMemoryDatabase": {
+                    "visibility": "protected",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [
+                        {
+                            "name": "connection",
+                            "type": "string",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "'sqlite'",
+                            "flags": 0
+                        }
+                    ],
+                    "return": "void",
+                    "doc": []
                 }
             },
             "properties": {},
@@ -696,6 +716,15 @@
                             "optional": false,
                             "default": null,
                             "flags": 0
+                        },
+                        {
+                            "name": "timeoutSeconds",
+                            "type": "int",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "self::DEFAULT_TIMEOUT_SECONDS",
+                            "flags": 0
                         }
                     ],
                     "return": "array",
@@ -703,7 +732,14 @@
                 }
             },
             "properties": {},
-            "constants": [],
+            "constants": [
+                {
+                    "name": "DEFAULT_TIMEOUT_SECONDS",
+                    "type": "int",
+                    "visibility": "public",
+                    "final": false
+                }
+            ],
             "enum_backing": null,
             "enum_cases": []
         },
@@ -742,6 +778,15 @@
                             "variadic": false,
                             "optional": false,
                             "default": null,
+                            "flags": 0
+                        },
+                        {
+                            "name": "timeoutSeconds",
+                            "type": "int",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "\\Packman\\Testkit\\Concurrency\\Process\\Concurrency::DEFAULT_TIMEOUT_SECONDS",
                             "flags": 0
                         }
                     ],
@@ -2787,6 +2832,15 @@
                             "optional": false,
                             "default": null,
                             "flags": 0
+                        },
+                        {
+                            "name": "mediaType",
+                            "type": "string",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "'application/json'",
+                            "flags": 0
                         }
                     ],
                     "return": "void",
@@ -2819,6 +2873,36 @@
                         }
                     ],
                     "return": "void",
+                    "doc": []
+                },
+                "configureDefaultDatabase": {
+                    "visibility": "protected",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [
+                        {
+                            "name": "config",
+                            "type": "Illuminate\\Contracts\\Config\\Repository",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": false,
+                            "default": null,
+                            "flags": 0
+                        }
+                    ],
+                    "return": "void",
+                    "doc": []
+                },
+                "defaultDatabaseDriver": {
+                    "visibility": "protected",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [],
+                    "return": "string",
                     "doc": []
                 },
                 "defineEnvironment": {
@@ -3481,6 +3565,24 @@
                             "optional": true,
                             "default": "null",
                             "flags": 0
+                        },
+                        {
+                            "name": "allowedHosts",
+                            "type": "?array",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "null",
+                            "flags": 0
+                        },
+                        {
+                            "name": "allowedSuffixes",
+                            "type": "?array",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "null",
+                            "flags": 0
                         }
                     ],
                     "return": "void",
@@ -3505,6 +3607,24 @@
                         {
                             "name": "optInOverride",
                             "type": "?bool",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "null",
+                            "flags": 0
+                        },
+                        {
+                            "name": "allowedHosts",
+                            "type": "?array",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "null",
+                            "flags": 0
+                        },
+                        {
+                            "name": "allowedSuffixes",
+                            "type": "?array",
                             "by_reference": false,
                             "variadic": false,
                             "optional": true,

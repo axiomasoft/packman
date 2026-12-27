@@ -20,5 +20,5 @@ description: Enforce Packman 4-layer DAG, php-library purity, surface attributes
    - Use `RegistersPackageRegistrars` and `PackageRegistrar` subclasses (`RegistersNothingOnBoot` when boot is empty).
    - Guard optional integrations (`ModuleRegistry`, `SchemaSetProvider`, `PluginInspector`) with `interface_exists()` and `$app->bound()`.
 4. **Verify**:
-   - `./bin/php84 bin/packman php-api --write && ./bin/php84 composer php-api`
-   - `./bin/php84 bin/packman gate --only=package-graph,module-layout,ownership,attributes-architecture,provider-size`
+   - `./bin/php85 bin/packman php-api --write && ./bin/php85 composer php-api`
+   - `./bin/php85 bin/packman gate --only=package-graph,module-layout,ownership,attributes-architecture,provider-size`

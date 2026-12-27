@@ -13,7 +13,9 @@ use Packman\Config\Exceptions\InvalidConfiguration;
 #[Internal]
 final readonly class JournalingConfigReader implements ConfigReader
 {
-    private const string SECRET = '/(?:secrets?|passwords?|tokens?|keys?)$/i';
+    private const string SECRET = '/(?:^|[_-])(?:secrets?|passwords?|passwds?|passphrases?|tokens?|credentials?|dsn|pems?|private(?:[_-](?:key|pem))?|api[_-]?keys?|auth[_-]?keys?|client[_-]?keys?|master[_-]?keys?|signing[_-]?keys?|encryption[_-]?keys?|access[_-]?keys?|hmac[_-]?keys?|jwt[_-]?keys?|webhook[_-]?urls?|database[_-]?urls?|redis[_-]?urls?)(?:$|[_-])|(?:secrets?|passwords?|tokens?|keys?)$/i';
+
+    private const string URL_WITH_CREDENTIALS = '/([a-z][a-z0-9+.-]*:\/\/)([^\/\s@]*:[^\/\s@]*@)/i';
 
     /**
      * @param  array<array-key, mixed>  $values  the subtree at $path
@@ -414,12 +416,15 @@ final readonly class JournalingConfigReader implements ConfigReader
             return '[redacted]';
         }
 
+        if (is_string($default) && preg_match(self::URL_WITH_CREDENTIALS, $default) === 1) {
+            return '[redacted]';
+        }
+
         if (is_array($default)) {
             $sanitized = [];
             foreach ($default as $k => $v) {
-                $sanitized[$k] = is_string($k) && $this->isSecretKey($k) && $v !== null && $v !== ''
-                    ? '[redacted]'
-                    : $v;
+                $childKey = is_string($k) && $k !== '' ? $key.'.'.$k : $key;
+                $sanitized[$k] = $this->sanitizeSchemaDefault($childKey, $v);
             }
 
             return $sanitized;
@@ -524,6 +529,10 @@ final readonly class JournalingConfigReader implements ConfigReader
     {
         if ($value instanceof SecretRef || $this->isSecretKey($key)) {
             return '<redacted>';
+        }
+
+        if (is_string($value) && preg_match(self::URL_WITH_CREDENTIALS, $value) === 1) {
+            $value = preg_replace(self::URL_WITH_CREDENTIALS, '$1<redacted>@', $value) ?? '<redacted>';
         }
 
         return match (true) {

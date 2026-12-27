@@ -9,6 +9,28 @@
                 "abilities": {
                     "type": "array"
                 },
+                "ability_aliases": {
+                    "type": "object",
+                    "properties": {
+                        "edit": {
+                            "type": "string",
+                            "default": "update"
+                        },
+                        "revoke": {
+                            "type": "string",
+                            "default": "delete"
+                        },
+                        "why": {
+                            "type": "string",
+                            "default": "view"
+                        },
+                        "why_grant": {
+                            "type": "string",
+                            "default": "view"
+                        }
+                    },
+                    "additionalProperties": false
+                },
                 "enforce": {
                     "type": "boolean",
                     "default": false

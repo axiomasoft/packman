@@ -107,6 +107,12 @@ final readonly class MigrationLoadingGate implements QualityGate
             $phpFiles = $this->walker->phpFiles($srcDir);
 
             foreach ($phpFiles as $file) {
+                $raw = $this->walker->rawContents($file);
+
+                if ($raw === null || (! str_ends_with($file, 'ServiceProvider.php') && ! str_contains($raw, 'ServiceProvider'))) {
+                    continue;
+                }
+
                 $ast = $this->walker->resolvedAst($file);
 
                 if ($ast === null) {

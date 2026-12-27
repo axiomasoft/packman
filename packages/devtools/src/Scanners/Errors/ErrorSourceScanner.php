@@ -13,6 +13,7 @@ use Packman\Errors\Contracts\ErrorCode;
 use Packman\Errors\Contracts\ProblemDefinitionProvider;
 use Packman\Errors\Data\ErrorDescriptor;
 use Packman\Errors\Data\ProblemDefinition;
+use PhpParser\Node;
 use PhpParser\Node\Arg;
 use PhpParser\Node\Expr\ClassConstFetch;
 use PhpParser\Node\Expr\New_;
@@ -22,7 +23,8 @@ use PhpParser\Node\Scalar\String_;
 use PhpParser\Node\Stmt\Class_;
 use PhpParser\Node\Stmt\Enum_;
 use PhpParser\Node\Stmt\EnumCase;
-use PhpParser\NodeFinder;
+use PhpParser\NodeTraverser;
+use PhpParser\NodeVisitorAbstract;
 use ReflectionClass;
 use Throwable;
 
@@ -102,18 +104,48 @@ final class ErrorSourceScanner
         $providers = [];
         $descriptorCodes = [];
         $diagnostics = [];
-        $finder = new NodeFinder;
 
         foreach ($this->walker->phpFiles($srcDir) as $file) {
+            $raw = $this->walker->rawContents($file);
+
+            if ($raw === null || (! str_contains($raw, 'ErrorCode') && ! str_contains($raw, 'ProblemDefinitionProvider') && ! str_contains($raw, 'ErrorDescriptor'))) {
+                continue;
+            }
+
             $resolved = $this->walker->resolvedAst($file);
 
             if ($resolved === null) {
                 continue;
             }
 
-            /** @var list<Enum_> $enums */
-            $enums = $finder->findInstanceOf($resolved, Enum_::class);
-            foreach ($enums as $enum) {
+            $visitor = new class extends NodeVisitorAbstract
+            {
+                /** @var list<Enum_> */
+                public array $enums = [];
+
+                /** @var list<Class_> */
+                public array $classes = [];
+
+                /** @var list<New_> */
+                public array $news = [];
+
+                public function enterNode(Node $node): ?int
+                {
+                    if ($node instanceof Enum_) {
+                        $this->enums[] = $node;
+                    } elseif ($node instanceof Class_) {
+                        $this->classes[] = $node;
+                    } elseif ($node instanceof New_ && $node->class instanceof Name && $node->class->toString() === ErrorDescriptor::class) {
+                        $this->news[] = $node;
+                    }
+
+                    return null;
+                }
+            };
+
+            new NodeTraverser($visitor)->traverse($resolved);
+
+            foreach ($visitor->enums as $enum) {
                 if (! $this->implementsInterface($enum->implements, ErrorCode::class)) {
                     continue;
                 }
@@ -149,9 +181,7 @@ final class ErrorSourceScanner
                 }
             }
 
-            /** @var list<Class_> $classes */
-            $classes = $finder->findInstanceOf($resolved, Class_::class);
-            foreach ($classes as $class) {
+            foreach ($visitor->classes as $class) {
                 if ($this->implementsInterface($class->implements, ProblemDefinitionProvider::class)) {
                     $fqcn = $class->namespacedName?->toString();
 
@@ -161,17 +191,7 @@ final class ErrorSourceScanner
                 }
             }
 
-            /** @var list<New_> $news */
-            $news = $finder->findInstanceOf($resolved, New_::class);
-            foreach ($news as $newExpr) {
-                if (! $newExpr->class instanceof Name) {
-                    continue;
-                }
-
-                if ($newExpr->class->toString() !== ErrorDescriptor::class) {
-                    continue;
-                }
-
+            foreach ($visitor->news as $newExpr) {
                 $codeArg = $newExpr->args[0] ?? null;
                 foreach ($newExpr->args as $arg) {
                     if ($arg instanceof Arg && $arg->name?->toString() === 'code') {

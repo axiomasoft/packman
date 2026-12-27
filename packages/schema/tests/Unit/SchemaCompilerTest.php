@@ -136,7 +136,7 @@ it('reports every problem at once', function (): void {
         ->toContain('logical table [channels] is declared by [core] and [dup]')
         ->toContain('space [far]: connection [nowhere] is not configured')
         ->toContain('space [main]: only the space with id [default] is the default space')
-        ->toContain('space [mssql]: connection [ms] uses an unsupported driver (pgsql, mysql, sqlite)')
+        ->toContain('space [mssql]: connection [ms] uses an unsupported driver (pgsql, mysql, mariadb, sqlite)')
         ->toContain('spaces [crm-x] and [crm_x] share the migration slug [crm_x]');
 });
 

@@ -11,13 +11,16 @@ use Illuminate\Contracts\Foundation\Application;
 use Override;
 use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
+use Packman\Config\Laravel\ConfigSectionRegistration;
 use Packman\Foundation\Contracts\PackageRegistrar;
 use Packman\Modules\Contracts\Definition\ModuleDiscovery;
 use Packman\Modules\Contracts\Entities\EntityRegistry;
+use Packman\Modules\Contracts\Registry\CompiledRegistryStore;
 use Packman\Modules\Contracts\Registry\ModuleRegistry;
 use Packman\Panels\Contracts\Admission\PanelAdmissionGate;
 use Packman\Panels\Contracts\Admission\PanelAdmitter;
 use Packman\Panels\Contracts\Admission\PanelPolicyResolver;
+use Packman\Panels\Contracts\Registry\FreezablePanelRegistry;
 use Packman\Panels\Contracts\Registry\PanelCatalogue;
 use Packman\Panels\Contracts\Registry\PanelProvider;
 use Packman\Panels\Contracts\Registry\PanelRegistry;
@@ -45,15 +48,17 @@ final class PanelsBindingsRegistrar implements PackageRegistrar
     #[Override]
     public function register(Application $app): void
     {
-        $app->singleton(PanelsOptions::class, static function (Application $app): PanelsOptions {
-            $config = $app->make(Repository::class);
-            $primary = (array) $config->get('packman-panels', []);
-            $scoped = (array) $config->get('packman.panels', []);
+        $app->singletonIf(PanelsOptions::class, static fn (Application $app): PanelsOptions => self::resolveOptions($app));
 
-            return PanelsOptions::fromArray(array_replace_recursive($primary, $scoped));
-        });
+        ConfigSectionRegistration::registerValidator(
+            $app,
+            PanelsOptions::class,
+            static function () use ($app): void {
+                self::resolveOptions($app);
+            },
+        );
 
-        $app->singleton(PanelRegistry::class, static function (Application $app): PanelRegistryImpl {
+        $app->singletonIf(PanelRegistry::class, static function (Application $app): PanelRegistryImpl {
             $compiler = new PanelCompiler(static fn (): array => $app->make(PanelsOptions::class)->defaults);
 
             return new PanelRegistryImpl($app, $compiler);
@@ -118,7 +123,7 @@ final class PanelsBindingsRegistrar implements PackageRegistrar
             if ($app->bound(PanelRegistry::class)) {
                 $registry = $app->get(PanelRegistry::class);
 
-                if ($registry instanceof PanelRegistryImpl) {
+                if ($registry instanceof FreezablePanelRegistry) {
                     $registry->freeze();
                 }
             }
@@ -163,6 +168,12 @@ final class PanelsBindingsRegistrar implements PackageRegistrar
             }
         }
 
+        if (interface_exists(ModuleRegistry::class) && $app->bound(ModuleRegistry::class)) {
+            if (self::registerFromCompiledModules($app, $app->make(ModuleRegistry::class))) {
+                return;
+            }
+        }
+
         if (interface_exists(ModuleDiscovery::class) && $app->bound(ModuleDiscovery::class)) {
             self::registerFromModuleDiscovery($app, $app->make(ModuleDiscovery::class));
         }
@@ -179,6 +190,43 @@ final class PanelsBindingsRegistrar implements PackageRegistrar
                 PanelExtensionBridge::registerProviders($app, $plugin->facets->panelProviders);
             }
         }
+    }
+
+    private static function registerFromCompiledModules(Application $app, ModuleRegistry $registry): bool
+    {
+        $modules = $registry->all();
+
+        if ($modules === []) {
+            return interface_exists(CompiledRegistryStore::class)
+                && $app->bound(CompiledRegistryStore::class)
+                && $app->make(CompiledRegistryStore::class)->isAvailable()
+                && ! self::hasCustomModuleDiscovery($app);
+        }
+
+        if (! self::markSourceSeen($app, $registry)) {
+            return true;
+        }
+
+        foreach ($modules as $module) {
+            if ($module->panelProviders !== []) {
+                PanelExtensionBridge::registerProviders($app, $module->panelProviders);
+            }
+        }
+
+        return true;
+    }
+
+    private static function hasCustomModuleDiscovery(Application $app): bool
+    {
+        if (! interface_exists(ModuleDiscovery::class) || ! $app->bound(ModuleDiscovery::class)) {
+            return false;
+        }
+
+        if (! $app instanceof LaravelContainer) {
+            return false;
+        }
+
+        return ! $app->isAlias(ModuleDiscovery::class) || $app->resolved(ModuleDiscovery::class);
     }
 
     private static function registerFromModuleDiscovery(Application $app, ModuleDiscovery $discovery): void
@@ -231,6 +279,19 @@ final class PanelsBindingsRegistrar implements PackageRegistrar
         }
 
         return $app->make(PanelRegistry::class);
+    }
+
+    private static function resolveOptions(Application $app): PanelsOptions
+    {
+        if (! $app->bound(Repository::class)) {
+            return PanelsOptions::fromArray([]);
+        }
+
+        $config = $app->make(Repository::class);
+        $primary = (array) $config->get('packman-panels', []);
+        $scoped = (array) $config->get('packman.panels', []);
+
+        return PanelsOptions::fromArray(array_replace_recursive($primary, $scoped));
     }
 
     /** @return iterable<PanelProvider> */

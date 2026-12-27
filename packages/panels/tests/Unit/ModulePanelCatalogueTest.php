@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Packman\Context\Data\ScopeRef;
+use Packman\Modules\Contracts\Entities\EntityActivationLookup;
 use Packman\Modules\Contracts\Entities\EntityRegistry;
 use Packman\Modules\Contracts\Registry\ModuleRegistry;
 use Packman\Modules\Data\Entities\EntityDefinition;
@@ -201,4 +202,26 @@ it('rejects duplicate provider keys and invalid DTO boundaries', function (): vo
         ->and(fn (): PanelDescriptor => new PanelDescriptor('panel/2', 'x', 'x', null, [], 'x'))->toThrow(InvalidArgumentException::class)
         ->and(fn (): EntityReference => new EntityReference('', 'n-1'))->toThrow(InvalidArgumentException::class)
         ->and(fn (): PanelReference => new PanelReference('', 'overview', null))->toThrow(InvalidArgumentException::class);
+});
+
+it('deduplicates owningModule checks in forEntity() and uses EntityActivationLookup without calling all()', function (): void {
+    $note = modPanelEntity('example.note', [Capability::Auditable, Capability::Documentable]);
+    $entities = Mockery::mock(EntityActivationLookup::class);
+    $entities->shouldReceive('has')->once()->with('example.note')->andReturnTrue();
+    $entities->shouldReceive('get')->once()->with('example.note')->andReturn($note);
+    $entities->shouldReceive('isEntityActive')->once()->with('example.note', Mockery::type(ScopeRef::class))->andReturnTrue();
+    $entities->shouldNotReceive('all');
+
+    $modules = Mockery::mock(ModuleRegistry::class);
+    // Both providers belong to example/panels; isActive() must be called only once.
+    $modules->shouldReceive('isActive')->once()->with('example/panels', Mockery::type(ScopeRef::class))->andReturnTrue();
+
+    $allow = static fn (): PanelAccess => new PanelAccess(view: true, actions: ['open'], reason: null);
+    $catalogue = new ModulePanelCatalogue([
+        modPanelProvider('example.audit', 'auditable', $allow),
+        modPanelProvider('example.docs', 'documentable', $allow),
+    ], $entities, $modules);
+
+    expect(array_map(static fn (PanelDescriptor $d): string => $d->key, $catalogue->forEntity(modPanelContext(), new EntityReference('example.note', 'n-1'))))
+        ->toBe(['example.audit', 'example.docs']);
 });

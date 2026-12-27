@@ -51,6 +51,26 @@ final class PackmanFilamentPlugin implements FilamentPanelPlugin
 {
     public const string ID = 'packman';
 
+    /** @var list<string> */
+    private const array PROTECTED_RESOURCE_METHODS = [
+        'canAccess',
+        'canViewAny',
+        'getViewAnyAuthorizationResponse',
+        'getCreateAuthorizationResponse',
+        'getEditAuthorizationResponse',
+        'getViewAuthorizationResponse',
+        'getDeleteAuthorizationResponse',
+        'getDeleteAnyAuthorizationResponse',
+        'getForceDeleteAuthorizationResponse',
+        'getForceDeleteAnyAuthorizationResponse',
+        'getRestoreAuthorizationResponse',
+        'getRestoreAnyAuthorizationResponse',
+        'getReorderAuthorizationResponse',
+        'getReplicateAuthorizationResponse',
+        'getRecordRouteBindingEloquentQuery',
+        'getGlobalSearchEloquentQuery',
+    ];
+
     /** @var WeakMap<ScopedComponentManager, true>|null */
     private static ?WeakMap $configuredManagers = null;
 
@@ -60,6 +80,9 @@ final class PackmanFilamentPlugin implements FilamentPanelPlugin
 
     /** @var list<string> */
     private array $abilities;
+
+    /** @var array<string, string> */
+    private array $abilityAliases;
 
     /** @var array{resources: list<string>, pages: list<string>, widgets: list<string>} */
     private array $exclude;
@@ -81,6 +104,7 @@ final class PackmanFilamentPlugin implements FilamentPanelPlugin
         $this->guardPanel = $options->guardPanel;
         $this->enforce = $options->enforce;
         $this->abilities = $options->abilities;
+        $this->abilityAliases = $options->abilityAliases;
         $this->exclude = $options->exclude;
         $this->persistentMiddleware = $options->persistentMiddleware;
     }
@@ -154,6 +178,30 @@ final class PackmanFilamentPlugin implements FilamentPanelPlugin
         }
 
         $this->abilities = array_values(array_unique($abilities));
+
+        return $this;
+    }
+
+    /**
+     * @param  array<string, string>  $aliases
+     */
+    public function abilityAliases(array $aliases): static
+    {
+        $normalized = [];
+
+        foreach ($aliases as $action => $ability) {
+            if (preg_match('/\A[a-z][a-z0-9]*(?:_[a-z0-9]+)*\z/', $action) !== 1) {
+                throw InvalidBindingStateException::invalidConfiguration('The action alias "'.$action.'" must be snake_case.');
+            }
+
+            if (preg_match('/\A[a-z][a-z0-9]*(?:_[a-z0-9]+)*\z/', $ability) !== 1) {
+                throw InvalidBindingStateException::invalidConfiguration('The target ability "'.$ability.'" must be snake_case.');
+            }
+
+            $normalized[$action] = $ability;
+        }
+
+        $this->abilityAliases = $normalized;
 
         return $this;
     }
@@ -263,6 +311,14 @@ final class PackmanFilamentPlugin implements FilamentPanelPlugin
     }
 
     /**
+     * @return array<string, string>
+     */
+    public function getAbilityAliases(): array
+    {
+        return $this->abilityAliases;
+    }
+
+    /**
      * @return list<string>
      */
     public function getPersistentMiddleware(): array
@@ -300,6 +356,17 @@ final class PackmanFilamentPlugin implements FilamentPanelPlugin
             }
         }
 
+        if ($this->persistentMiddleware !== []) {
+            if (app()->bound('livewire')) {
+                self::registerLivewirePersistentMiddleware($this->persistentMiddleware);
+            } else {
+                $persistent = $this->persistentMiddleware;
+                app()->booted(static function () use ($persistent): void {
+                    self::registerLivewirePersistentMiddleware($persistent);
+                });
+            }
+        }
+
         $resources = $this->enabledResources();
 
         if ($resources !== []) {
@@ -310,6 +377,8 @@ final class PackmanFilamentPlugin implements FilamentPanelPlugin
     #[Override]
     public function boot(FilamentPanel $panel): void
     {
+        self::registerLivewirePersistentMiddleware($this->persistentMiddleware);
+
         if ($this->middlewareWithTenancy !== $panel->hasTenancy()) {
             throw InvalidBindingStateException::invalidConfiguration(
                 'Filament panel "'.$panel->getId().'" configured tenancy after PackmanFilamentPlugin was registered: call ->tenant(...) before ->plugin(PackmanFilamentPlugin::make()).',
@@ -355,6 +424,31 @@ final class PackmanFilamentPlugin implements FilamentPanelPlugin
     }
 
     /**
+     * @param  list<string>  $middleware
+     */
+    private static function registerLivewirePersistentMiddleware(array $middleware): void
+    {
+        if ($middleware === [] || ! app()->bound('livewire')) {
+            return;
+        }
+
+        $livewire = resolve('livewire');
+        $classes = [];
+
+        foreach ($middleware as $entry) {
+            $class = explode(':', $entry, 2)[0];
+
+            if ($class !== '') {
+                $classes[] = $class;
+            }
+        }
+
+        if ($classes !== []) {
+            $livewire->addPersistentMiddleware(array_values(array_unique($classes)));
+        }
+    }
+
+    /**
      * @param  array{resources: list<string>, pages: list<string>, widgets: list<string>}  $exclude
      */
     private static function assertPanelSurfacesAuthorized(FilamentPanel $panel, array $exclude): void
@@ -364,7 +458,8 @@ final class PackmanFilamentPlugin implements FilamentPanelPlugin
                 continue;
             }
 
-            if (! ClassTraits::keepsMethods($resource, AuthorizesResource::class, ['getAuthorizationResponse', 'getEloquentQuery'])) {
+            if (! ClassTraits::keepsMethods($resource, AuthorizesResource::class, ['getAuthorizationResponse', 'getEloquentQuery'])
+                || ! ClassTraits::keepsDeclaredMethods($resource, Resource::class, self::PROTECTED_RESOURCE_METHODS)) {
                 throw InvalidBindingStateException::invalidConfiguration(
                     $resource.' in enforced panel "'.$panel->getId().'" must use '.AuthorizesResource::class.' without overriding its authorization methods.',
                 );

@@ -46,10 +46,6 @@ final class TableNames
      */
     public function table(string $logical): string
     {
-        if (preg_match('/\A[a-z][a-z0-9]*(_[a-z0-9]+)*\z/', $logical) !== 1) {
-            throw new InvalidArgumentException("Logical table '{$logical}' must be a lower-case snake name.");
-        }
-
         $physical = $this->tablePrefix->table($logical);
 
         if (strlen($physical) > ConstraintNames::MAX_IDENTIFIER) {

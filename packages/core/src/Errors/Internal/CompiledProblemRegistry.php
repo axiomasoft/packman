@@ -79,7 +79,9 @@ final readonly class CompiledProblemRegistry implements ProblemRegistry
                     }
                 }
                 $definitions[$code] = $definition;
-                $owners[$code] = $contribution->package ?? ($contribution->owner === 'packman' ? 'axiomasoft/packman' : 'axiomasoft/'.$contribution->owner);
+                $owners[$code] = ($contribution->package !== null && $contribution->package !== '')
+                    ? $contribution->package
+                    : $contribution->owner;
                 $types[$definition->type] = true;
             }
         }

@@ -17,10 +17,14 @@ use Packman\Extensions\Concerns\Composition\ProvidesPanels;
 use Packman\Extensions\Contracts\Composition\WithPanels;
 use Packman\Extensions\ExtensionInspector;
 use Packman\Modules\Contracts\Definition\ModuleDefinition;
+use Packman\Modules\Contracts\Definition\ModuleDiscovery as ModuleDiscoveryContract;
 use Packman\Modules\Contracts\Entities\EntityRegistry;
 use Packman\Modules\Contracts\Registry\ModuleRegistry;
+use Packman\Modules\Data\Compiler\CompiledModule;
+use Packman\Modules\Data\Compiler\CompiledRegistry;
 use Packman\Modules\Data\Lifecycle\ModuleManifest;
 use Packman\Modules\Internal\Discovery\ModuleDiscovery;
+use Packman\Modules\Internal\Registry\CompiledModuleRegistry;
 use Packman\Modules\ModulesServiceProvider;
 use Packman\PackmanServiceProvider;
 use Packman\Panels\Builder\PanelBuilder;
@@ -39,12 +43,12 @@ use Packman\Panels\Data\Subjects\EntityReference;
 use Packman\Panels\Data\Subjects\SubjectChain;
 use Packman\Panels\Data\Subjects\SubjectNode;
 use Packman\Panels\Enums\PanelErrorCode;
-use Packman\Panels\Internal\Admission\PanelsProblemDefinitions;
 use Packman\Panels\Internal\Catalogue\InMemoryPanelCatalogue;
 use Packman\Panels\Internal\Catalogue\ModulePanelCatalogue;
 use Packman\Panels\Internal\Catalogue\PanelCompiler;
 use Packman\Panels\Internal\Catalogue\PanelRecipe;
 use Packman\Panels\Internal\Catalogue\PanelRegistryImpl;
+use Packman\Panels\Internal\Errors\PanelsProblemDefinitions;
 use Packman\Panels\Laravel\PanelExtensionBridge;
 use Packman\Panels\Laravel\PanelsServiceProvider;
 use Packman\Plugins\Concerns\RegistersNothing;
@@ -313,4 +317,65 @@ it('denies access by default and intersects scopes from all valid tagged gates',
         ->and($gate->hasRole($panel, $subject, $tenant))->toBeTrue()
         ->and($gate->childScopesWithRole($panel, $subject, $tenant, 'team'))->toBe(['two'])
         ->and($gate->allowsEntry($panel, $subject, $tenant, 'open'))->toBeFalse();
+});
+
+it('registers module panels from compiled ModuleRegistry with zero ModuleDiscovery::discover() calls on boot', function (): void {
+    $previousContainer = Container::getInstance();
+    $previousFacadeApp = Facade::getFacadeApplication();
+
+    $tempDir = sys_get_temp_dir().'/packman_panels_compiled_'.bin2hex(random_bytes(6));
+    mkdir($tempDir.'/bootstrap/cache', 0775, true);
+    $cachePath = $tempDir.'/bootstrap/cache/modules.php';
+
+    $compiledModule = CompiledModule::fromManifest(
+        (new ModuleDiscovery(fallbackModules: [DiscoveredWithPanelsModule::class]))->discover()[0],
+    );
+    expect($compiledModule->panelProviders)->toBe([ConfiguredModuleBuilderProvider::class]);
+
+    CompiledModuleRegistry::writeAtomic($cachePath, [$compiledModule], CompiledRegistry::empty());
+
+    $discoverCalls = 0;
+    $spyDiscovery = new class($discoverCalls) implements ModuleDiscoveryContract
+    {
+        public function __construct(private int &$calls) {}
+
+        public function discover(): array
+        {
+            $this->calls++;
+
+            return [];
+        }
+    };
+
+    $freshApp = new Application(basePath: $tempDir);
+    $freshApp->instance('env', 'testing');
+    $freshApp->instance('config', new ConfigRepository([
+        'cache' => ['default' => 'array', 'stores' => ['array' => ['driver' => 'array']]],
+        'database' => ['default' => 'sqlite', 'connections' => ['sqlite' => ['driver' => 'sqlite', 'database' => ':memory:']]],
+    ]));
+    $freshApp->register(EventServiceProvider::class);
+    $freshApp->register(FilesystemServiceProvider::class);
+    $freshApp->register(DatabaseServiceProvider::class);
+    $freshApp->register(CacheServiceProvider::class);
+    $freshApp->register(PackmanServiceProvider::class);
+    $freshApp->register(ModulesServiceProvider::class);
+    $freshApp->register(PanelsServiceProvider::class);
+    $freshApp->instance(ModuleDiscoveryContract::class, $spyDiscovery);
+
+    try {
+        $freshApp->boot();
+
+        $registry = $freshApp->make(PanelRegistry::class);
+
+        expect($registry->isFrozen())->toBeTrue()
+            ->and($registry->find('module-boot')?->label())->toBe('Module Boot Panel')
+            ->and($discoverCalls)->toBe(0);
+    } finally {
+        Container::setInstance($previousContainer);
+        Facade::setFacadeApplication($previousFacadeApp);
+        @unlink($cachePath);
+        @rmdir($tempDir.'/bootstrap/cache');
+        @rmdir($tempDir.'/bootstrap');
+        @rmdir($tempDir);
+    }
 });

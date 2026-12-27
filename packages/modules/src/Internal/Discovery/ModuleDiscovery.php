@@ -10,6 +10,7 @@ use Packman\Modules\Contracts\Definition\ModuleDefinition;
 use Packman\Modules\Data\Lifecycle\ModuleManifest;
 use Packman\Modules\Data\Settings\DefaultSettingDefinition;
 use Packman\Modules\Exceptions\Compiler\InvalidManifestException;
+use Packman\Modules\Internal\Compiler\InstalledPackages;
 
 /**
  * Finds installed modules and builds their manifests. Default source is
@@ -26,18 +27,21 @@ final readonly class ModuleDiscovery implements \Packman\Modules\Contracts\Defin
      * @param  list<class-string<ModuleDefinition>>  $fallbackModules  injectable seam for tests/testbench.
      * @param  list<string>  $packageTypes
      * @param  list<list<string>>  $extraKeys
+     * @param  list<class-string<ModuleDefinition>>  $localModules  local modules merged additively with Composer discovery.
      */
     public function __construct(
         private array $fallbackModules = [],
         private ?string $installedJsonPath = null,
         private array $packageTypes = self::DEFAULT_PACKAGE_TYPES,
         private array $extraKeys = self::DEFAULT_EXTRA_KEYS,
+        private array $localModules = [],
     ) {}
 
     /** @return list<ModuleManifest> */
     public function discover(): array
     {
-        $classes = $this->fallbackModules !== [] ? $this->fallbackModules : $this->scanInstalledJson();
+        $discovered = $this->fallbackModules !== [] ? $this->fallbackModules : $this->scanInstalledJson();
+        $classes = array_values(array_unique([...$discovered, ...$this->localModules]));
 
         return array_map($this->manifestFor(...), $classes);
     }
@@ -112,34 +116,9 @@ final readonly class ModuleDiscovery implements \Packman\Modules\Contracts\Defin
     /** @return list<string> */
     private function scanInstalledJson(): array
     {
-        $path = $this->installedJsonPath;
-
-        if ($path === null || ! is_file($path)) {
-            return [];
-        }
-
-        $data = json_decode((string) file_get_contents($path), associative: true, flags: JSON_THROW_ON_ERROR);
-
-        if (! is_array($data)) {
-            return [];
-        }
-
-        /** @var list<mixed> $packages */
-        $packages = is_array($data['packages'] ?? null) ? $data['packages'] : $data;
-
         $classes = [];
 
-        foreach ($packages as $package) {
-            if (! is_array($package)) {
-                continue;
-            }
-
-            $type = $package['type'] ?? null;
-
-            if (! is_string($type) || ! in_array($type, $this->packageTypes, true)) {
-                continue;
-            }
-
+        foreach (InstalledPackages::packagesOfTypes($this->installedJsonPath, $this->packageTypes) as $package) {
             $extra = $package['extra'] ?? null;
 
             if (! is_array($extra)) {

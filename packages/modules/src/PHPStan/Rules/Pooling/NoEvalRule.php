@@ -14,8 +14,8 @@ use PHPStan\Rules\Rule;
 use PHPStan\Rules\RuleErrorBuilder;
 
 /**
- * Код модуля должен быть статически проверяем — `eval` выводит произвольный
- * код из-под ревью маркетплейса и статик-анализа.
+ * Module code must remain statically analyzable — `eval` executes arbitrary
+ * code outside marketplace review and static analysis.
  *
  * @implements Rule<Eval_>
  */

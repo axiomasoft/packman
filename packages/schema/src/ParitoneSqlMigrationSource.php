@@ -28,6 +28,8 @@ final readonly class ParitoneSqlMigrationSource
 
     private const int MAX_SAFE_VERSION = 9007199254740991;
 
+    private const int MAX_SQL_BYTES = 16_777_216;
+
     /** @var list<string> */
     private const array REQUIRED_KEYS = ['format', 'package_name', 'schema_namespace', 'dialect', 'owned_prefixes', 'owner_runtime', 'min_reader_version', 'min_writer_version', 'migrations'];
 
@@ -59,8 +61,9 @@ final readonly class ParitoneSqlMigrationSource
         self::ensure($decoded['dialect'] === self::DIALECT_PG19, 'Paritone manifest dialect must be "pg19" for PHP migrations.');
         self::ensure(is_string($decoded['owner_runtime']) && in_array($decoded['owner_runtime'], ['php', 'rust', 'shared_read'], true), 'Paritone manifest owner_runtime must be one of: php, rust, shared_read.');
         $namespace = self::matchString($decoded['schema_namespace'], '/\A[a-z][a-z0-9_]{0,62}\z/', 'schema_namespace');
+        self::ensure(! str_starts_with($namespace, 'pg_') && $namespace !== 'information_schema', "Paritone manifest schema_namespace [{$namespace}] targets a reserved PostgreSQL system schema.");
         $sqlDir = rtrim($sqlDirectory ?? dirname($resolved).'/'.self::DIALECT_PG19, '/\\');
-        self::ensure(is_dir($sqlDir), "Paritone SQL directory does not exist: {$sqlDir}.");
+        self::ensure(is_dir($sqlDir) && ! is_link($sqlDir), "Paritone SQL directory does not exist: {$sqlDir}.");
 
         return new self([
             'format' => self::FORMAT, 'package_name' => self::matchString($decoded['package_name'], '/\A[a-z][a-z0-9_\/-]*\z/', 'package_name'),
@@ -80,7 +83,7 @@ final readonly class ParitoneSqlMigrationSource
     public function migrations(): array
     {
         foreach ($this->steps as $step) {
-            self::readAndVerifySql($step['path'], $step['file'], $step['sha256']);
+            self::readAndVerifySql($step['path'], $this->metadata['sql_directory'], $step['file'], $step['sha256']);
         }
 
         return $this->steps;
@@ -91,15 +94,15 @@ final readonly class ParitoneSqlMigrationSource
     {
         $pdo = $connection instanceof Connection ? $connection->getPdo() : $connection;
         self::ensure($pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'pgsql', 'Paritone SQL migrations require a PostgreSQL 19+ connection.');
-        $versionNum = self::queryScalar($pdo, "SELECT current_setting('server_version_num')::int");
+        $versionNum = self::queryScalar($pdo, "SELECT pg_catalog.current_setting('server_version_num')::int");
         self::ensure(is_numeric($versionNum) && (int) $versionNum >= self::MIN_PG19_VERSION_NUM, sprintf('Paritone SQL migrations require PostgreSQL 19+ (server_version_num >= %d).', self::MIN_PG19_VERSION_NUM));
 
         $steps = $this->migrations();
-        $originalSearchPath = self::queryScalar($pdo, "SELECT current_setting('search_path')");
+        $originalSearchPath = self::queryScalar($pdo, "SELECT pg_catalog.current_setting('search_path')");
         self::ensure(is_string($originalSearchPath), 'Unable to read PostgreSQL session search_path.');
 
         $pdo->exec(self::HISTORY_DDL);
-        $historyTable = self::queryScalar($pdo, "SELECT format('%I.%I', n.nspname, c.relname) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = to_regclass('ax_schema_migrations')");
+        $historyTable = self::queryScalar($pdo, "SELECT pg_catalog.format('%I.%I', n.nspname, c.relname) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = pg_catalog.to_regclass('ax_schema_migrations')");
         self::ensure(is_string($historyTable) && $historyTable !== '', 'Unable to resolve ax_schema_migrations table location.');
 
         $ns = $this->metadata['schema_namespace'];
@@ -110,12 +113,24 @@ final readonly class ParitoneSqlMigrationSource
 
         foreach ($history->fetchAll(PDO::FETCH_NUM) as $row) {
             $step = $steps[$seen++] ?? null;
-            self::ensure($step !== null && is_array($row) && $row === [(string) $step['version'], $step['sha256'], $step['rendered_sha256']], 'RECONCILIATION_REQUIRED: Applied ax_schema_migrations history does not match manifest.');
+            self::ensure(
+                $step !== null
+                    && is_array($row)
+                    && count($row) === 3
+                    && is_string($row[0]) && $row[0] === (string) $step['version']
+                    && is_string($row[1]) && hash_equals($step['sha256'], $row[1])
+                    && is_string($row[2]) && hash_equals($step['rendered_sha256'], $row[2]),
+                'RECONCILIATION_REQUIRED: Applied ax_schema_migrations history does not match manifest.',
+            );
         }
 
         $record = $pdo->prepare("INSERT INTO {$historyTable} (schema_namespace, package_name, dialect, version, sha256, rendered_sha256, owner_runtime, min_reader_version, min_writer_version, adoption_source) VALUES (?, ?, 'pg19', ?, ?, ?, ?, ?, ?, ?)");
-        $setMigrationPath = $pdo->prepare("SELECT set_config('search_path', quote_ident(?) || ',public', ?)");
-        $restorePath = $pdo->prepare("SELECT set_config('search_path', ?, ?)");
+        $setMigrationPath = $pdo->prepare(
+            self::searchPathIncludesPublic($originalSearchPath)
+                ? "SELECT pg_catalog.set_config('search_path', pg_catalog.quote_ident(?) || ',public', ?)"
+                : "SELECT pg_catalog.set_config('search_path', pg_catalog.quote_ident(?), ?)",
+        );
+        $restorePath = $pdo->prepare("SELECT pg_catalog.set_config('search_path', ?, ?)");
         $applied = [];
 
         foreach (array_slice($steps, $seen) as $step) {
@@ -128,7 +143,9 @@ final readonly class ParitoneSqlMigrationSource
 
             try {
                 if ($step['baseline'] !== null) {
-                    $fpStmt = $pdo->prepare('SELECT ax_schema_fingerprint(?, ?::text[])');
+                    $fpFunc = self::queryScalar($pdo, "SELECT pg_catalog.format('%I.%I', n.nspname, p.proname) FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE p.oid = pg_catalog.to_regprocedure('ax_schema_fingerprint(text, text[])')");
+                    self::ensure(is_string($fpFunc) && $fpFunc !== '', 'Unable to resolve ax_schema_fingerprint(text, text[]) function location.');
+                    $fpStmt = $pdo->prepare("SELECT {$fpFunc}(?, ?::text[])");
                     $fpStmt->execute([$ns, '{'.implode(',', $this->metadata['owned_prefixes']).'}']);
                     $fp = $fpStmt->fetchColumn();
                     self::ensure(is_string($fp) && hash_equals($step['baseline'], $fp), 'RECONCILIATION_REQUIRED: Live PG19 fingerprint does not match manifest baseline.');
@@ -213,7 +230,7 @@ final readonly class ParitoneSqlMigrationSource
             self::ensure(! $hasBaseline || ! $hasConcurrently, "Paritone migration {$file} cannot declare both baseline and concurrently.");
             $baseline = $hasBaseline ? self::matchString($entry['baseline'], '/\A[a-f0-9]{64}\z/', 'migrations[].baseline') : null;
             self::ensure(is_bool($concurrently = $hasConcurrently ? $entry['concurrently'] : false), "Paritone migration {$file} concurrently flag must be boolean.");
-            $rendered = str_replace('__SCHEMA__', $namespace, self::readAndVerifySql($path = $sqlDir.'/'.$file, $file, $sha256));
+            $rendered = str_replace('__SCHEMA__', $namespace, self::readAndVerifySql($path = $sqlDir.'/'.$file, $sqlDir, $file, $sha256));
             self::ensure(! $concurrently || preg_match('/\ACREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+[^;]+;?\z/is', trim($rendered)) === 1, "Paritone migration {$file} with concurrently=true must contain a single CREATE INDEX CONCURRENTLY statement.");
             $steps[] = ['version' => $version, 'file' => $file, 'path' => $path, 'sha256' => $sha256, 'rendered_sha256' => hash('sha256', $rendered), 'sql' => $rendered, 'baseline' => $baseline, 'concurrently' => $concurrently];
         }
@@ -221,15 +238,42 @@ final readonly class ParitoneSqlMigrationSource
         return $steps;
     }
 
-    private static function readAndVerifySql(string $path, string $file, string $expected): string
+    private static function readAndVerifySql(string $path, string $sqlDir, string $file, string $expected): string
     {
-        $source = is_file($path) && is_readable($path) ? file_get_contents($path) : false;
+        self::ensure(! is_link($path), "Paritone SQL migration file must not be a symlink: {$file}.");
+        $realDir = realpath($sqlDir);
+        $realPath = realpath($path);
+        self::ensure(
+            is_string($realDir) && is_string($realPath) && str_starts_with($realPath, $realDir.DIRECTORY_SEPARATOR),
+            "Paritone SQL migration file escapes SQL directory: {$file}.",
+        );
+        self::ensure(is_file($realPath) && is_readable($realPath), "Paritone SQL migration file not readable: {$file}.");
+        $size = filesize($realPath);
+        self::ensure(is_int($size) && $size <= self::MAX_SQL_BYTES, "Paritone SQL migration file exceeds maximum size: {$file}.");
+        $source = file_get_contents($realPath);
         self::ensure(is_string($source), "Paritone SQL migration file not readable: {$file}.");
         self::ensure(trim($source) !== '', "Paritone SQL migration file is empty: {$file}.");
         $actual = hash('sha256', $source);
         self::ensure(hash_equals($expected, $actual), "Paritone SQL migration sha256 mismatch for {$file}: expected {$expected}, actual {$actual}.");
 
         return $source;
+    }
+
+    private static function searchPathIncludesPublic(string $searchPath): bool
+    {
+        foreach (explode(',', $searchPath) as $segment) {
+            $normalized = trim($segment);
+
+            if (strlen($normalized) >= 2 && str_starts_with($normalized, '"') && str_ends_with($normalized, '"')) {
+                $normalized = substr($normalized, 1, -1);
+            }
+
+            if ($normalized === 'public') {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static function matchString(mixed $value, string $pattern, string $field): string

@@ -24,6 +24,7 @@ use Packman\Schema\Data\Migration\SchemaSet;
 use Packman\Schema\Enums\SchemaLifecycle;
 use Packman\Schema\Enums\SchemaScope;
 use Packman\Schema\Exceptions\SchemaSetException;
+use Packman\Schema\Internal\Configuration\SchemaOptions;
 use Packman\Schema\Internal\Migration\DefaultSchemaMigrator;
 use Packman\Schema\Internal\Migration\TaggedSchemaSets;
 use Packman\Schema\Laravel\DatabaseRegistrar;
@@ -122,12 +123,13 @@ final class SchemaStatusContractTest extends TestCase
     {
         $factory = null;
         $app = Mockery::mock(Application::class);
+        $app->shouldReceive('singletonIf')->once()->with(SchemaOptions::class, Mockery::type(Closure::class));
         $app->shouldReceive('singletonIf')->once()->with(SchemaOwnership::class, Mockery::type(Closure::class));
-        $app->shouldReceive('singleton')->once()->with(TableNames::class, Mockery::type(Closure::class));
-        $app->shouldReceive('singleton')->once()->with(SchemaSets::class, Mockery::type(Closure::class))->andReturnUsing(function (string $_class, Closure $callback) use (&$factory): void {
+        $app->shouldReceive('singletonIf')->once()->with(TableNames::class, Mockery::type(Closure::class));
+        $app->shouldReceive('singletonIf')->once()->with(SchemaSets::class, Mockery::type(Closure::class))->andReturnUsing(function (string $_class, Closure $callback) use (&$factory): void {
             $factory = $callback;
         });
-        $app->shouldReceive('singleton')->once()->with(SchemaMigrator::class, Mockery::type(Closure::class));
+        $app->shouldReceive('singletonIf')->once()->with(SchemaMigrator::class, Mockery::type(Closure::class));
         $app->shouldReceive('tagged')->once()->with(SchemaSetProvider::class)->andReturn([new stdClass]);
         (new DatabaseRegistrar)->register(app: $app);
         self::assertInstanceOf(Closure::class, $factory);

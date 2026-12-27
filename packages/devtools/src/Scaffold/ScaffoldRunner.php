@@ -47,6 +47,10 @@ final readonly class ScaffoldRunner
         $basePrefix = rtrim($base, '/').'/';
 
         foreach ($files as $file) {
+            if (str_contains($file->relativePath, "\0")) {
+                throw new RuntimeException('Scaffold target contains a null byte: '.$file->relativePath);
+            }
+
             $target = self::normalizePath(Layout::absolute($base, $file->relativePath));
 
             if ($target !== $base && ! str_starts_with($target, $basePrefix)) {
@@ -118,6 +122,10 @@ final readonly class ScaffoldRunner
 
         try {
             foreach ($planned as $entry) {
+                if (str_contains($entry['target'], "\0")) {
+                    throw new RuntimeException('Scaffold target contains a null byte.');
+                }
+
                 $target = self::normalizePath($entry['target']);
 
                 if (isset($seenTargets[$target])) {
@@ -128,7 +136,11 @@ final readonly class ScaffoldRunner
                 $file = $entry['file'];
                 $dir = dirname($target);
 
-                if (! is_dir($dir) && ! @mkdir($dir, 0o775, true) && ! is_dir($dir)) {
+                if (is_link($target) || is_link($dir)) {
+                    throw new RuntimeException('Scaffold target uses a symbolic link: '.$target);
+                }
+
+                if (! is_dir($dir) && ! @mkdir($dir, 0o755, true) && ! is_dir($dir)) {
                     throw new RuntimeException('Unable to create directory '.$dir.'.');
                 }
 
@@ -173,7 +185,7 @@ final readonly class ScaffoldRunner
             }
 
             foreach ($staged as $index => $item) {
-                if (is_dir($item['target']) || ! @rename($item['tmp'], $item['target'])) {
+                if (is_link($item['target']) || is_dir($item['target']) || ! @rename($item['tmp'], $item['target'])) {
                     throw new RuntimeException('Unable to move scaffold file into place: '.$item['target'].'.');
                 }
 

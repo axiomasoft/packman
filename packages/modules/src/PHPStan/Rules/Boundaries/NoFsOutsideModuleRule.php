@@ -19,13 +19,13 @@ use PHPStan\Rules\Rule;
 use PHPStan\Rules\RuleErrorBuilder;
 
 /**
- * Fs-операции модуля не выходят за его директорию — запись в чужие пути
- * ломает изоляцию и переживает деплой контейнера.
+ * Module filesystem operations must stay inside the module's own directory —
+ * writing to external paths breaks isolation and fails across container deploys.
  *
- * Статически виден только путь-константа: абсолютный путь или обход `..` — ошибка;
- * вычисляемый путь (`storage_path(...)`, конкатенация с переменной) правило не
- * трогает, чтобы не давать ложных срабатываний. Скоуп — неймспейсы модулей из
- * `parameters.packmanModules.moduleNamespaces` (ядро и приложение не затрагиваются).
+ * Only constant paths are checked statically: absolute paths or `..` traversal
+ * are rejected; dynamic paths (`storage_path(...)`, variable concatenations)
+ * are ignored to avoid false positives. Scoped to module namespaces configured
+ * in `parameters.packmanModules.moduleNamespaces` (core and app code are skipped).
  *
  * @implements Rule<FuncCall>
  */
@@ -35,7 +35,10 @@ final readonly class NoFsOutsideModuleRule implements Rule
     private const array FS_FUNCTIONS = [
         'file_put_contents', 'file_get_contents', 'fopen', 'unlink', 'mkdir', 'rmdir',
         'rename', 'copy', 'touch', 'scandir', 'opendir', 'file',
+        'symlink', 'chmod', 'readfile', 'glob',
     ];
+
+    private const array TWO_PATH_FUNCTIONS = ['copy', 'rename', 'symlink'];
 
     /**
      * @param  list<string>  $moduleNamespaces
@@ -57,52 +60,75 @@ final readonly class NoFsOutsideModuleRule implements Rule
             return [];
         }
 
-        if (! in_array(strtolower($node->name->toString()), self::FS_FUNCTIONS, true)) {
+        $function = strtolower($node->name->toString());
+
+        if (! in_array($function, self::FS_FUNCTIONS, true)) {
             return [];
         }
 
         $args = $node->getArgs();
 
-        if ($args === [] || $this->anchoredToOwnFile($args[0]->value)) {
+        if ($args === []) {
             return [];
         }
 
+        $indices = in_array($function, self::TWO_PATH_FUNCTIONS, true) && isset($args[1]) ? [0, 1] : [0];
         $errors = [];
 
-        foreach ($scope->getType($args[0]->value)->getConstantStrings() as $constantString) {
-            $path = $constantString->getValue();
+        foreach ($indices as $index) {
+            $expr = $args[$index]->value;
 
-            if (! str_starts_with($path, '/') && ! str_contains($path, '..')) {
-                continue;
+            foreach ($this->unsafePaths($expr, $scope) as $path) {
+                $errors[] = RuleErrorBuilder::message(sprintf(
+                    'Filesystem access outside the module directory is forbidden (B-10 §7.3 enforcement): "%s".',
+                    $path,
+                ))
+                    ->identifier('modules.fsOutsideModule')
+                    ->build();
             }
-
-            $errors[] = RuleErrorBuilder::message(sprintf(
-                'Filesystem access outside the module directory is forbidden (B-10 §7.3 enforcement): "%s".',
-                $path,
-            ))
-                ->identifier('modules.fsOutsideModule')
-                ->build();
         }
 
         return $errors;
     }
 
     /**
-     * `__DIR__`/`__FILE__`-относительный путь — это путь внутри самого модуля;
-     * PHPStan разворачивает его в абсолютную строку, и без этой проверки штатный
-     * `file_get_contents(__DIR__.'/stub.php')` давал бы ложное срабатывание.
+     * @return list<string>
      */
-    private function anchoredToOwnFile(Expr $expr): bool
+    private function unsafePaths(Expr $expr, Scope $scope): array
     {
-        if ($expr instanceof Dir || $expr instanceof File) {
-            return true;
+        $parts = $this->flattenConcat($expr);
+        $anchored = $parts[0] instanceof Dir || $parts[0] instanceof File;
+        $paths = [];
+
+        foreach ($parts as $position => $part) {
+            foreach ($scope->getType($part)->getConstantStrings() as $constantString) {
+                $value = $constantString->getValue();
+
+                if (str_contains($value, '..')) {
+                    $paths[] = $value;
+
+                    continue;
+                }
+
+                if ($position === 0 && ! $anchored && str_starts_with($value, '/')) {
+                    $paths[] = $value;
+                }
+            }
         }
 
-        if ($expr instanceof Concat) {
-            return $this->anchoredToOwnFile($expr->left) || $this->anchoredToOwnFile($expr->right);
+        return array_values(array_unique($paths));
+    }
+
+    /**
+     * @return non-empty-list<Expr>
+     */
+    private function flattenConcat(Expr $expr): array
+    {
+        if (! $expr instanceof Concat) {
+            return [$expr];
         }
 
-        return false;
+        return [...$this->flattenConcat($expr->left), ...$this->flattenConcat($expr->right)];
     }
 
     private function insideModule(Scope $scope): bool

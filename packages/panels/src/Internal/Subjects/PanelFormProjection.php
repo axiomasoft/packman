@@ -83,6 +83,7 @@ final readonly class PanelFormProjection implements PanelFormProjector
             binding: $binding,
             fields: $fields,
             editVersion: $version,
+            subjectChain: $chain,
         );
     }
 }

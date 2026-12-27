@@ -11,6 +11,7 @@ use Filament\Forms\Components\TextInput;
 use Filament\Schemas\Components\Component;
 use Filament\Schemas\Components\Section;
 use Illuminate\Contracts\Encryption\DecryptException;
+use Illuminate\Contracts\Encryption\StringEncrypter;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Validation\ValidationException;
 use JsonException;
@@ -25,6 +26,7 @@ use Packman\Panels\Data\Panel\PanelFormData;
 use Packman\Panels\Data\Subjects\SubjectNode;
 use Packman\Panels\Exceptions\Permissions\PolicyConflictException;
 use Packman\Panels\Exceptions\Subjects\SubjectResolutionFailed;
+use Psr\Clock\ClockInterface;
 
 /**
  * Stateless AES-sealed Filament binding form helper with server-side editability and optimistic concurrency enforcement.
@@ -41,16 +43,25 @@ use Packman\Panels\Exceptions\Subjects\SubjectResolutionFailed;
  *     revision: int,
  *     edit_version: string,
  *     authority_version: int,
+ *     actor_id: ?string,
  * }
  * @phpstan-type DescriptorRule array{nullable?: bool, optional?: bool, minimum?: int|float, maximum?: int|float}
  */
 #[Api(since: '1.0')]
 final readonly class BindingEditor
 {
+    private const string CONTEXT_PURPOSE = 'packman.filament.binding_editor.v1';
+
+    private const int DEFAULT_MAX_AGE_SECONDS = 86_400;
+
+    private const int MAX_FUTURE_SKEW_SECONDS = 60;
+
     public function __construct(
         private PanelRegistry $panels,
         private PanelFormProjector $projector,
         private SubjectChainResolver $subjects,
+        private ?ClockInterface $clock = null,
+        private ?StringEncrypter $encrypter = null,
     ) {}
 
     public static function fieldId(string $key): string
@@ -87,6 +98,7 @@ final readonly class BindingEditor
      * @return array{context: string, fields: array<string, array{mode: string, value: mixed}>, reason: string}
      *
      * @throws BindingAuthorizationException
+     * @throws InvalidBindingStateException
      */
     public function open(
         string $expectedTenantId,
@@ -96,11 +108,26 @@ final readonly class BindingEditor
         string $targetId,
         int $authorityVersion = 0,
         ?PanelFormData $projection = null,
+        ?string $actorId = null,
     ): array {
+        if (! hash_equals($expectedTenantId, $subject->tenantId)) {
+            throw BindingAuthorizationException::invalidContext('Subject belongs to another tenant.');
+        }
+
+        if ($projection !== null && ($projection->panelKey !== $panelId || $projection->slotKey !== $slotKey)) {
+            throw BindingAuthorizationException::invalidContext('Pre-computed projection does not match panel or slot.');
+        }
+
         $projection ??= $this->project($expectedTenantId, $panelId, $subject, $slotKey);
 
         if ($projection->blockedReason !== null) {
             return ['context' => '', 'fields' => [], 'reason' => ''];
+        }
+
+        $editVersion = $projection->editVersion;
+
+        if ($editVersion === null || $editVersion === '') {
+            throw InvalidBindingStateException::invalidPatch('Projection edit version must be a non-empty string.');
         }
 
         $fields = [];
@@ -129,11 +156,13 @@ final readonly class BindingEditor
             ];
         }
 
-        $chain = $this->subjects->resolve($subject);
+        $chain = $projection->subjectChain ?? $this->subjects->resolve($subject);
         $rawRevision = $binding['revision'] ?? 0;
         $revision = is_int($rawRevision) ? $rawRevision : 0;
 
         $payload = [
+            'purpose' => self::CONTEXT_PURPOSE,
+            'issued_at' => $this->now(),
             'tenant' => $subject->tenantId,
             'type' => $subject->type,
             'id' => $subject->id,
@@ -141,13 +170,14 @@ final readonly class BindingEditor
             'panel' => $panelId,
             'slot' => $slotKey,
             'revision' => $revision,
-            'edit_version' => $projection->editVersion ?? '',
+            'edit_version' => $editVersion,
             'chain' => array_map(static fn (SubjectNode $node): string => $node->key(), $chain->ordered),
             'authority_version' => $authorityVersion,
+            'actor_id' => $actorId,
         ];
 
         return [
-            'context' => Crypt::encryptString(json_encode($payload, JSON_THROW_ON_ERROR)),
+            'context' => $this->encryptString(json_encode($payload, JSON_THROW_ON_ERROR)),
             'fields' => $fields,
             'reason' => '',
         ];
@@ -166,12 +196,23 @@ final readonly class BindingEditor
      * @throws SubjectResolutionFailed
      * @throws ValidationException
      */
-    public function prepareSave(array $data, string $expectedTenantId, array $descriptorRules = []): array
-    {
-        $unsealed = self::unsealContext($data['context'] ?? null);
+    public function prepareSave(
+        array $data,
+        string $expectedTenantId,
+        array $descriptorRules = [],
+        ?BindingContextExpectation $expectation = null,
+    ): array {
+        $maxAgeSeconds = $expectation !== null && $expectation->maxAgeSeconds !== null
+            ? $expectation->maxAgeSeconds
+            : self::DEFAULT_MAX_AGE_SECONDS;
+        $unsealed = $this->unsealContext($data['context'] ?? null, $maxAgeSeconds);
 
         if (! hash_equals($expectedTenantId, $unsealed['tenant'])) {
             throw BindingAuthorizationException::invalidContext('Encrypted binding context tenant mismatch.');
+        }
+
+        if ($expectation !== null) {
+            self::verifyExpectation($unsealed, $expectation);
         }
 
         $subject = new SubjectNode($unsealed['tenant'], $unsealed['type'], $unsealed['id']);
@@ -181,14 +222,19 @@ final readonly class BindingEditor
             throw new SubjectResolutionFailed($projection->blockedReason);
         }
 
+        $editVersion = $projection->editVersion;
+
+        if ($editVersion === null || $editVersion === '') {
+            throw InvalidBindingStateException::invalidPatch('Projection edit version must be a non-empty string.');
+        }
+
+        $resolvedChain = $projection->subjectChain ?? $this->subjects->resolve($subject);
         $liveChain = array_map(
             static fn (SubjectNode $node): string => $node->key(),
-            $this->subjects->resolve($subject)->ordered,
+            $resolvedChain->ordered,
         );
 
-        $editVersion = $projection->editVersion ?? '';
-
-        if ($unsealed['edit_version'] !== $editVersion || $unsealed['chain'] !== $liveChain) {
+        if (! hash_equals($unsealed['edit_version'], $editVersion) || $unsealed['chain'] !== $liveChain) {
             throw BindingConflictException::staleVersion($unsealed['edit_version'], $editVersion);
         }
 
@@ -234,7 +280,7 @@ final readonly class BindingEditor
                 throw InvalidBindingStateException::invalidPatch('Field state for "'.$key.'" must be an array.');
             }
 
-            $rule = $descriptorRules[$key] ?? [];
+            $rule = self::intersectBounds($descriptorRules[$key] ?? [], $field);
             $normalized = self::normalizeSubmittedChange($key, $state, $rule);
             $local = is_array($localChanges[$key] ?? null) ? $localChanges[$key] : null;
 
@@ -264,6 +310,7 @@ final readonly class BindingEditor
             'revision' => $unsealed['revision'],
             'edit_version' => $unsealed['edit_version'],
             'authority_version' => $unsealed['authority_version'],
+            'actor_id' => $unsealed['actor_id'],
         ];
     }
 
@@ -277,10 +324,15 @@ final readonly class BindingEditor
      * @throws BindingAuthorizationException
      * @throws ValidationException
      */
-    public function save(array $data, string $expectedTenantId, Closure $commit, array $descriptorRules = []): void
-    {
+    public function save(
+        array $data,
+        string $expectedTenantId,
+        Closure $commit,
+        array $descriptorRules = [],
+        ?BindingContextExpectation $expectation = null,
+    ): void {
         try {
-            $prepared = $this->prepareSave($data, $expectedTenantId, $descriptorRules);
+            $prepared = $this->prepareSave($data, $expectedTenantId, $descriptorRules, $expectation);
             $commit($prepared);
         } catch (BindingConflictException|PolicyConflictException) {
             throw ValidationException::withMessages(['data' => 'Policy state has changed. Reload the form.']);
@@ -358,24 +410,38 @@ final readonly class BindingEditor
      *     edit_version: string,
      *     chain: list<string>,
      *     authority_version: int,
+     *     actor_id: ?string,
      * }
      *
      * @throws BindingAuthorizationException
      */
-    private static function unsealContext(mixed $ciphertext): array
+    private function unsealContext(mixed $ciphertext, int $maxAgeSeconds): array
     {
-        if (! is_string($ciphertext) || $ciphertext === '') {
+        if (! is_string($ciphertext) || $ciphertext === '' || $maxAgeSeconds < 0) {
             throw BindingAuthorizationException::invalidContext();
         }
 
         try {
-            $decoded = json_decode(Crypt::decryptString($ciphertext), true, flags: JSON_THROW_ON_ERROR);
+            $decoded = json_decode($this->decryptString($ciphertext), true, flags: JSON_THROW_ON_ERROR);
         } catch (DecryptException|JsonException) {
             throw BindingAuthorizationException::invalidContext();
         }
 
         if (! is_array($decoded)) {
             throw BindingAuthorizationException::invalidContext();
+        }
+
+        $purpose = $decoded['purpose'] ?? null;
+        $issuedAt = $decoded['issued_at'] ?? null;
+
+        if (! is_string($purpose) || ! hash_equals(self::CONTEXT_PURPOSE, $purpose) || ! is_int($issuedAt) || $issuedAt <= 0) {
+            throw BindingAuthorizationException::invalidContext();
+        }
+
+        $now = $this->now();
+
+        if ($issuedAt > $now + self::MAX_FUTURE_SKEW_SECONDS || ($now - $issuedAt) > $maxAgeSeconds) {
+            throw BindingAuthorizationException::invalidContext('Encrypted binding context has expired.');
         }
 
         $tenant = $decoded['tenant'] ?? null;
@@ -388,10 +454,13 @@ final readonly class BindingEditor
         $editVersion = $decoded['edit_version'] ?? null;
         $chain = $decoded['chain'] ?? null;
         $authorityVersion = $decoded['authority_version'] ?? 0;
+        $actorId = $decoded['actor_id'] ?? null;
 
         if (! is_string($tenant) || ! is_string($type) || ! is_string($id) || ! is_string($target)
-            || ! is_string($panel) || ! is_string($slot) || ! is_int($revision) || ! is_string($editVersion)
-            || ! is_array($chain) || ! is_int($authorityVersion)) {
+            || ! is_string($panel) || ! is_string($slot) || ! is_int($revision)
+            || ! is_string($editVersion) || $editVersion === ''
+            || ! is_array($chain) || ! is_int($authorityVersion)
+            || ($actorId !== null && ! is_string($actorId))) {
             throw BindingAuthorizationException::invalidContext();
         }
 
@@ -416,7 +485,81 @@ final readonly class BindingEditor
             'edit_version' => $editVersion,
             'chain' => $chainStrings,
             'authority_version' => $authorityVersion,
+            'actor_id' => $actorId,
         ];
+    }
+
+    /**
+     * @param  array{
+     *     tenant: string,
+     *     type: string,
+     *     id: string,
+     *     target: string,
+     *     panel: string,
+     *     slot: string,
+     *     revision: int,
+     *     edit_version: string,
+     *     chain: list<string>,
+     *     authority_version: int,
+     *     actor_id: ?string,
+     * }  $unsealed
+     *
+     * @throws BindingAuthorizationException
+     */
+    private static function verifyExpectation(array $unsealed, BindingContextExpectation $expectation): void
+    {
+        if ($expectation->panelId !== null && ! hash_equals($expectation->panelId, $unsealed['panel'])) {
+            throw BindingAuthorizationException::invalidContext('Encrypted binding context panel mismatch.');
+        }
+
+        if ($expectation->slotKey !== null && ! hash_equals($expectation->slotKey, $unsealed['slot'])) {
+            throw BindingAuthorizationException::invalidContext('Encrypted binding context slot mismatch.');
+        }
+
+        if ($expectation->targetId !== null && ! hash_equals($expectation->targetId, $unsealed['target'])) {
+            throw BindingAuthorizationException::invalidContext('Encrypted binding context target mismatch.');
+        }
+
+        if ($expectation->subjectId !== null && ! hash_equals($expectation->subjectId, $unsealed['id'])) {
+            throw BindingAuthorizationException::invalidContext('Encrypted binding context subject mismatch.');
+        }
+
+        if ($expectation->subjectType !== null && ! hash_equals($expectation->subjectType, $unsealed['type'])) {
+            throw BindingAuthorizationException::invalidContext('Encrypted binding context subject type mismatch.');
+        }
+
+        if ($expectation->actorId !== null && ($unsealed['actor_id'] === null || ! hash_equals($expectation->actorId, $unsealed['actor_id']))) {
+            throw BindingAuthorizationException::invalidContext('Encrypted binding context actor mismatch.');
+        }
+
+        if ($expectation->authorityVersion !== null && $unsealed['authority_version'] !== $expectation->authorityVersion) {
+            throw BindingAuthorizationException::invalidContext('Encrypted binding context authority version mismatch.');
+        }
+    }
+
+    /**
+     * Intersects descriptor rules with ancestor policy bounds from the projection so wider or omitted rules never bypass clamping.
+     *
+     * @param  DescriptorRule  $rule
+     * @param  array{minimum: int|float|null, maximum: int|float|null, ...}  $field
+     * @return DescriptorRule
+     */
+    private static function intersectBounds(array $rule, array $field): array
+    {
+        $projectionMin = $field['minimum'];
+        $projectionMax = $field['maximum'];
+        $ruleMin = $rule['minimum'] ?? null;
+        $ruleMax = $rule['maximum'] ?? null;
+
+        if ($projectionMin !== null) {
+            $rule['minimum'] = $ruleMin !== null ? max($projectionMin, $ruleMin) : $projectionMin;
+        }
+
+        if ($projectionMax !== null) {
+            $rule['maximum'] = $ruleMax !== null ? min($projectionMax, $ruleMax) : $projectionMax;
+        }
+
+        return $rule;
     }
 
     /**
@@ -459,12 +602,24 @@ final readonly class BindingEditor
             return ['operation' => 'set', 'value' => null];
         }
 
+        if (! is_scalar($value)) {
+            throw InvalidBindingStateException::invalidPatch('Field "'.$key.'" must be a scalar value.');
+        }
+
+        if (is_float($value) && ! is_finite($value)) {
+            throw InvalidBindingStateException::invalidPatch('Field "'.$key.'" must be a finite number.');
+        }
+
         $minimum = $rule['minimum'] ?? null;
         $maximum = $rule['maximum'] ?? null;
 
         if ($minimum !== null || $maximum !== null) {
-            if (! is_int($value) && (! is_float($value) || ! is_finite($value))) {
+            if (! is_int($value) && ! is_float($value)) {
                 throw InvalidBindingStateException::invalidPatch('Field "'.$key.'" must be a finite number.');
+            }
+
+            if ($minimum !== null && $maximum !== null && $minimum > $maximum) {
+                throw InvalidBindingStateException::invalidPatch('Field "'.$key.'" has incompatible bounds.');
             }
 
             if ($minimum !== null && $value < $minimum) {
@@ -492,5 +647,24 @@ final readonly class BindingEditor
         return ($local['operation'] ?? null) === $submitted['operation']
             && array_key_exists('value', $local)
             && $local['value'] === $submitted['value'];
+    }
+
+    private function now(): int
+    {
+        return $this->clock?->now()->getTimestamp() ?? time();
+    }
+
+    private function encryptString(string $value): string
+    {
+        return $this->encrypter !== null
+            ? $this->encrypter->encryptString($value)
+            : Crypt::encryptString($value);
+    }
+
+    private function decryptString(string $payload): string
+    {
+        return $this->encrypter !== null
+            ? $this->encrypter->decryptString($payload)
+            : Crypt::decryptString($payload);
     }
 }

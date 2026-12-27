@@ -10,10 +10,10 @@ use Illuminate\Console\Command;
 use Override;
 use Packman\Attributes\Internal;
 use Packman\Doctor\Contracts\DoctorRegistryContract;
+use Packman\Doctor\Contracts\DoctorRunner;
 use Packman\Doctor\Data\DoctorContext;
 use Packman\Doctor\Data\DoctorReport;
 use Packman\Doctor\Enums\CheckStatus;
-use Packman\Doctor\Internal\DoctorReportBuilder;
 use Symfony\Component\Console\Formatter\OutputFormatter;
 use Symfony\Component\Console\Output\OutputInterface;
 
@@ -32,7 +32,7 @@ final class DoctorCommand extends Command
     #[Override]
     protected $description = 'Diagnose the Packman host setup (read-only)';
 
-    public function handle(DoctorReportBuilder $builder, DoctorRegistryContract $registry): int
+    public function handle(DoctorRunner $runner, DoctorRegistryContract $registry): int
     {
         $sample = filter_var($this->option('sample'), FILTER_VALIDATE_INT);
 
@@ -58,7 +58,7 @@ final class DoctorCommand extends Command
             return $this->usage('No doctor check matches --prefix='.implode(', ', $unknown).'.');
         }
 
-        $report = $builder->build(
+        $report = $runner->run(
             context: new DoctorContext(
                 production: $this->option('production') === true,
                 probeStorage: $this->option('probe-storage') === true,
@@ -91,7 +91,7 @@ final class DoctorCommand extends Command
     private function render(DoctorReport $report): void
     {
         foreach ($report->checks as $check) {
-            $this->line('<options=bold>'.OutputFormatter::escape($check->title).'</> <fg=gray>'.$check->key.'</>');
+            $this->line('<options=bold>'.OutputFormatter::escape($check->title).'</> <fg=gray>'.OutputFormatter::escape($check->key).'</>');
 
             if ($check->detail !== null) {
                 $this->line('  <fg=gray>detail: '.OutputFormatter::escape($check->detail).'</>');
@@ -105,7 +105,7 @@ final class DoctorCommand extends Command
                     CheckStatus::Skipped => ['skip', 'gray'],
                 };
 
-                $this->line('  <fg='.$color.'>'.$mark.'</> '.OutputFormatter::escape($finding->message).' <fg=gray>['.$finding->code.']</>');
+                $this->line('  <fg='.$color.'>'.$mark.'</> '.OutputFormatter::escape($finding->message).' <fg=gray>['.OutputFormatter::escape($finding->code).']</>');
 
                 if ($finding->remediation !== '') {
                     $this->line('       <fg=gray>remediation: '.OutputFormatter::escape($finding->remediation).'</>');

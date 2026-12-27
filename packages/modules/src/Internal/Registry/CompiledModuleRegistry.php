@@ -7,68 +7,42 @@ namespace Packman\Modules\Internal\Registry;
 use Closure;
 use Packman\Attributes\Internal;
 use Packman\Context\Contracts\ContextScopeInterface;
+use Packman\Modules\Contracts\Registry\CompiledRegistryStore;
+use Packman\Modules\Contracts\Registry\EditionAwareModuleRegistry;
+use Packman\Modules\Contracts\Registry\FlushableModuleRegistry;
 use Packman\Modules\Contracts\Registry\ModuleRegistry;
 use Packman\Modules\Contracts\Registry\ModuleRegistryCache;
 use Packman\Modules\Contracts\Registry\ModuleStateReader;
 use Packman\Modules\Contracts\Registry\VersionedModuleStateReader;
 use Packman\Modules\Data\Compiler\CompiledModule;
 use Packman\Modules\Data\Compiler\CompiledRegistry;
-use Packman\Modules\Exceptions\Compiler\CompilationException;
 use Packman\Modules\Exceptions\Registry\ModuleNotFound;
-use Packman\Modules\ModulesServiceProvider;
 use RuntimeException;
 
 /**
- * File-backed {@see ModuleRegistry}. `all()`/`get()` read the compiled file
- * written by `modules:compile` (opcache after the first `require`, 0
- * fs scans on later calls); `active()` intersects it with a per-account
- * cache backed by {@see ModuleStateReader} — a cache miss costs exactly one
- * reader call, a warm cache costs none but the epoch read.
- *
- * Cache invalidation is by EPOCH: `$versionResolver` returns a monotonic
- * per-account registry version (the count of applied lifecycle transitions),
- * stamped into the cache key via {@see ModuleRegistryCache}. A bumped
- * version routes reads to a fresh key, so enable/disable is visible to OTHER
- * processes and nodes without any `forget()` — the file-cache /
- * long-running-worker failure mode of a caller-local clear cannot happen. No
- * cache tags anywhere.
- *
- * The same file also carries the full {@see CompiledRegistry} (all 8 slices)
- * under a `registry` key; {@see compiled()} reads and memoizes it for the
- * runtime EntityRegistry projection and the morph map.
- *
- * A missing compiled file is a hard error under `$failIfMissing` (production
- * deploy that forgot `php artisan modules:compile` / `optimize`) —
- * never a silent empty registry, which would resurrect the same defect class
- * quietly.
- *
- * Publication is one request/job snapshot. `JobProcessing` may flush the
- * memo before a job; the first `compiled()` pins that artifact for the job.
- * Octane and long-lived workers do not hot-reload mid-request: deploy must
- * run `octane:reload` and restart queue workers. Tenant activation epochs
- * never rewrite this fingerprint. `flush()` drops that projection only.
- * The decoded file stays memoized with its identity and content digest
- * and is not `require`d again while those are unchanged. A changed
- * stamp invalidates OPcache when `opcache_invalidate` exists, so a redeploy
- * is visible even when `opcache.validate_timestamps=0`. A missing file is
- * not cached. An invalid payload is rejected.
+ * Store-backed {@see ModuleRegistry}. `all()`/`get()` read the compiled artifact
+ * written by `modules:compile` via {@see CompiledRegistryStore}; `active()`
+ * intersects it with a per-account cache backed by {@see ModuleStateReader}.
  *
  * @internal spec: B-10 §5.2/§7.1, AC-3/AC-4, D39, D30/A1/A2, P1.15, A10
  */
 #[Internal]
-final class CompiledModuleRegistry implements ModuleRegistry
+final class CompiledModuleRegistry implements EditionAwareModuleRegistry, FlushableModuleRegistry, ModuleRegistry
 {
     /** @var array<string, CompiledModule>|null */
     private ?array $modules = null;
 
     private ?CompiledRegistry $registry = null;
 
+    /** @var array<string, array<string, array<string, true>>>|null */
+    private ?array $listenerIndex = null;
+
     /** @var array{modules: list<array<string, mixed>>, registry: array<array-key, mixed>}|null */
     private ?array $compiledPayload = null;
 
-    private ?string $compiledStamp = null;
-
     private bool $snapshotPinned = false;
+
+    private readonly CompiledRegistryStore $store;
 
     /**
      * @param  ModuleStateReader|(Closure(): ModuleStateReader)  $stateReader
@@ -84,7 +58,10 @@ final class CompiledModuleRegistry implements ModuleRegistry
         private readonly ?Closure $versionResolver = null,
         private readonly bool $failIfMissing = false,
         private readonly string $compileCommand = 'modules:compile',
-    ) {}
+        ?CompiledRegistryStore $store = null,
+    ) {
+        $this->store = $store ?? new PhpFileCompiledRegistryStore($this->cachePath);
+    }
 
     /** Compiled registry location, relative to the application base path. */
     public const string CACHE_PATH = 'bootstrap/cache/modules.php';
@@ -118,19 +95,38 @@ final class CompiledModuleRegistry implements ModuleRegistry
 
     public function isActive(string $name, ContextScopeInterface $ctx): bool
     {
-        // A45/A46: active iff enabled AND still present in the compiled
-        // registry. A row left in mod_modules for a module whose code no
-        // longer ships (composer remove / rename) must NOT report active —
-        // isActive() is the EntityRegistry activity predicate, and a later
-        // get() on that name would throw ModuleNotFound.
         return array_key_exists($name, $this->enabledFor($ctx))
             && array_key_exists($name, $this->modules());
     }
 
     public function compiled(): CompiledRegistry
     {
+        return $this->rawCompiled()->detachedCopy();
+    }
+
+    public function hasListener(string $module, string $event, string $listener): bool
+    {
+        return isset($this->listenerIndex()[$module][$event][$listener]);
+    }
+
+    /**
+     * Drop the per-process projection of the compiled artifact so long-running workers observe
+     * a redeployed artifact on the next job.
+     *
+     * @internal spec: D39
+     */
+    public function flush(): void
+    {
+        $this->modules = null;
+        $this->registry = null;
+        $this->listenerIndex = null;
+        $this->snapshotPinned = false;
+    }
+
+    private function rawCompiled(): CompiledRegistry
+    {
         if ($this->registry !== null) {
-            return CompiledRegistry::fromArray($this->registry->toArray());
+            return $this->registry;
         }
 
         $data = $this->readCache();
@@ -142,24 +138,24 @@ final class CompiledModuleRegistry implements ModuleRegistry
         return $this->registry = CompiledRegistry::fromArray($data['registry']);
     }
 
-    /**
-     * Drop the per-process projection of the compiled file: a long-running
-     * `queue:work` must observe a redeploy's recompiled registry on the next
-     * job instead of serving hours-old code state. The decoded payload and
-     * its file stamp survive this call, so an unchanged file is not
-     * `require`d again. Wired to `JobProcessing` in
-     * {@see ModulesServiceProvider}. The enabled-set is NOT
-     * memoized in a property — it lives in the epoch-keyed cache and is
-     * refreshed against the DB epoch on every read, so worker freshness does
-     * not depend on this call alone.
-     *
-     * @internal spec: D39
-     */
-    public function flush(): void
+    /** @return array<string, array<string, array<string, true>>> */
+    private function listenerIndex(): array
     {
-        $this->modules = null;
-        $this->registry = null;
-        $this->snapshotPinned = false;
+        if ($this->listenerIndex !== null) {
+            return $this->listenerIndex;
+        }
+
+        $index = [];
+
+        foreach ($this->rawCompiled()->listeners as $module => $events) {
+            foreach ($events as $event => $listeners) {
+                foreach ($listeners as $listener) {
+                    $index[$module][$event][$listener] = true;
+                }
+            }
+        }
+
+        return $this->listenerIndex = $index;
     }
 
     /** @return array<string, array{state: string, edition: string}> */
@@ -203,17 +199,6 @@ final class CompiledModuleRegistry implements ModuleRegistry
     }
 
     /**
-     * Decode the compiled file. A successful payload is memoized with its
-     * stat stamp and reused across {@see flush()} while the stamp is
-     * unchanged. Every fresh `require` invalidates the OPcache entry first,
-     * including the first load of a worker.
-     *
-     * A missing file is a hard failure in production (`$failIfMissing`) and
-     * is not memoized — a silent empty payload would ship a runtime with no
-     * entities and no morph map, and a file created later must still be
-     * read. A non-array payload is corrupt and fails closed without being
-     * cached.
-     *
      * @return array{modules: list<array<string, mixed>>, registry: array<array-key, mixed>}|null
      */
     private function readCache(): ?array
@@ -222,9 +207,9 @@ final class CompiledModuleRegistry implements ModuleRegistry
             return $this->compiledPayload;
         }
 
-        $stamp = $this->fileStamp();
+        $payload = $this->store->read();
 
-        if ($stamp === null) {
+        if ($payload === null) {
             if ($this->failIfMissing) {
                 throw new RuntimeException(sprintf(
                     'Compiled module registry not found at [%s]. Run `php artisan %s` (or `php artisan optimize`) as part of the deploy.',
@@ -234,115 +219,20 @@ final class CompiledModuleRegistry implements ModuleRegistry
             }
 
             $this->compiledPayload = null;
-            $this->compiledStamp = null;
             $this->snapshotPinned = true;
 
             return null;
         }
 
-        if ($this->compiledPayload !== null && $this->compiledStamp === $stamp) {
-            $this->snapshotPinned = true;
-
-            return $this->compiledPayload;
-        }
-
-        // Always drop the OPcache entry before require. The first load of a
-        // worker can still see a previous deploy when validate_timestamps=0,
-        // and a later unchanged stamp then skips require entirely.
-        self::invalidateOpcache($this->cachePath);
-
-        $data = require $this->cachePath;
-
-        if (! is_array($data) || ! is_array($data['registry'] ?? null) || ! is_array($data['modules'] ?? null)
-            || ! array_is_list($data['modules']) || ! array_all($data['modules'], static fn (mixed $row): bool => is_array($row)
-                && is_string($row['composerName'] ?? null))) {
-            throw CompilationException::corruptArtifact($this->cachePath.' has an invalid payload');
-        }
-
-        /** @var array{modules: list<array<string, mixed>>, registry: array<array-key, mixed>} $data */
-        $this->compiledPayload = $data;
-        $this->compiledStamp = $stamp;
+        $this->compiledPayload = $payload;
         $this->snapshotPinned = true;
 
-        return $data;
-    }
-
-    /**
-     * `stat` identity of the compiled file (inode, mtime, size).
-     * Null when the path is not a regular file, so an empty miss is not a
-     * reusable payload.
-     */
-    private function fileStamp(): ?string
-    {
-        clearstatcache(true, $this->cachePath);
-
-        if (! file_exists($this->cachePath) && ! is_link($this->cachePath)) {
-            return null;
-        }
-
-        if (! is_file($this->cachePath)) {
-            throw CompilationException::corruptArtifact($this->cachePath.' is not a regular file');
-        }
-
-        $stat = @stat($this->cachePath);
-        $digest = @hash_file('sha256', $this->cachePath);
-
-        if ($stat === false || $digest === false) {
-            throw CompilationException::corruptArtifact($this->cachePath.' cannot be read');
-        }
-
-        return $stat['dev'].':'.$stat['ino'].':'.$stat['mtime'].':'.$stat['size'].':'.$digest;
-    }
-
-    /**
-     * Drop a stale OPcache entry after the compiled file changes.
-     * `opcache_invalidate` returns false when OPcache is disabled or the
-     * path is not cached; that must not fail the caller.
-     */
-    private static function invalidateOpcache(string $path): void
-    {
-        if (! function_exists('opcache_invalidate')) {
-            return;
-        }
-
-        opcache_invalidate($path, true);
+        return $payload;
     }
 
     /** @param  list<CompiledModule>  $modules */
     public static function writeAtomic(string $path, array $modules, ?CompiledRegistry $registry = null): void
     {
-        $payload = [
-            'modules' => array_map(static fn (CompiledModule $module): array => $module->toArray(), $modules),
-            'registry' => ($registry ?? CompiledRegistry::empty())->toArray(),
-        ];
-
-        $directory = dirname($path);
-
-        if (! is_dir($directory) && ! @mkdir($directory, recursive: true) && ! is_dir($directory)) {
-            throw new RuntimeException(sprintf('Unable to create compiled registry directory [%s].', $directory));
-        }
-
-        $tmpPath = $path.'.'.bin2hex(random_bytes(8)).'.tmp';
-
-        // tmp+rename keeps the swap atomic; an unchecked
-        // partial write or a failed rename would drop a corrupt file over the
-        // live one, so both return values are verified. The fs calls are
-        // @-silenced so a warning is not converted to a foreign exception
-        // (ErrorException) ahead of these explicit, typed failures.
-        $contents = "<?php\n\nreturn ".var_export($payload, true).";\n";
-
-        if (@file_put_contents($tmpPath, $contents, LOCK_EX) !== strlen($contents)) {
-            @unlink($tmpPath);
-
-            throw new RuntimeException(sprintf('Unable to write temporary compiled registry [%s].', $tmpPath));
-        }
-
-        if (! @rename($tmpPath, $path)) {
-            @unlink($tmpPath);
-
-            throw new RuntimeException(sprintf('Unable to move compiled registry into place [%s].', $path));
-        }
-
-        self::invalidateOpcache($path);
+        new PhpFileCompiledRegistryStore($path)->write($modules, $registry ?? CompiledRegistry::empty());
     }
 }

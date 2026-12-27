@@ -65,7 +65,17 @@ final class CompileJournal
             return true;
         }
 
-        return array_any($this->consumed, fn (true $unused, string $consumed): bool => str_starts_with($path, $consumed.'.'));
+        $cursor = $path;
+
+        while (($dot = strrpos($cursor, '.')) !== false) {
+            $cursor = substr($cursor, 0, $dot);
+
+            if (isset($this->consumed[$cursor])) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** @return list<string> "<path>: <message>", sorted by path */

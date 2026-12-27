@@ -98,7 +98,7 @@ it('activates a conditional set only when its required package contributes sets'
 });
 
 it('rejects invalid definitions and missing paths', function (): void {
-    foreach ([['version' => 0], ['drivers' => ['sqlite']], ['connection' => 'other'], ['scope' => SchemaScope::Dedicated], ['path' => '/nonexistent/packman-schema']] as $changes) {
+    foreach ([['version' => 0], ['drivers' => []], ['connection' => 'other'], ['scope' => SchemaScope::Dedicated], ['path' => '/nonexistent/packman-schema']] as $changes) {
         try {
             $set = new SchemaSet(...array_replace(['package' => 'fixture/invalid', 'name' => 'tenant', 'scope' => SchemaScope::Tenant, 'path' => schemaFixture()->path, 'version' => 1], $changes));
             schemaRegistry($set);

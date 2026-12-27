@@ -1,6 +1,6 @@
 # CLI Commands Reference
 
-All Packman CLI commands should be executed with PHP 8.4 via [`./bin/php84`](../../bin/php84).
+All Packman CLI commands should be executed with PHP 8.5 via [`./bin/php85`](../../bin/php85).
 
 ---
 

@@ -23,6 +23,23 @@ trait AuthorizesRelationManager
 {
     public static function canViewForRecord(Model $ownerRecord, string $pageClass): bool
     {
+        $context = FilamentContext::current();
+        $ownerResource = FilamentContext::ownerResourceOf($pageClass);
+
+        if ($ownerResource === null) {
+            if ($context?->enforced() === true) {
+                return false;
+            }
+        } elseif ($context?->excludes('resources', $ownerResource) !== true) {
+            if ($ownerRecord::class !== $ownerResource::getModel() || $ownerRecord->getKey() === null) {
+                return false;
+            }
+
+            if (! FilamentGate::resource($ownerResource, 'view', $ownerRecord)->allowed()) {
+                return false;
+            }
+        }
+
         return FilamentGate::relationManager(
             static::class,
             'view_any',

@@ -11,6 +11,7 @@ use Packman\Attributes\Internal;
 use Packman\Panels\Builder\Panel;
 use Packman\Panels\Builder\PanelBuilder;
 use Packman\Panels\Builder\PanelProvider;
+use Packman\Panels\Contracts\Registry\FreezablePanelRegistry;
 use Packman\Panels\Contracts\Registry\PanelRegistry;
 use Packman\Panels\Data\Admission\PermissionDefinition;
 use Packman\Panels\Exceptions\Definition\DefinitionException;
@@ -18,13 +19,12 @@ use Packman\Panels\Exceptions\Definition\DuplicatePanelException;
 use Packman\Panels\Exceptions\Definition\InvalidPanelIdException;
 use Packman\Panels\Exceptions\Registry\RegistryFrozenException;
 use Packman\Panels\Exceptions\Registry\UnknownPanelException;
-use ReflectionEnum;
 
 /**
  * Collects panel providers and adjustments during boot, then compiles every panel and its catalog atomically and freezes.
  */
 #[Internal]
-final class PanelRegistryImpl implements PanelRegistry
+final class PanelRegistryImpl implements FreezablePanelRegistry, PanelRegistry
 {
     private const string ID_PATTERN = '/\A[a-z0-9][a-z0-9-]{0,63}\z/';
 
@@ -58,6 +58,9 @@ final class PanelRegistryImpl implements PanelRegistry
     /** @var array<class-string, list<string>> */
     private array $enums = [];
 
+    /** @var array<class-string, list<Panel>> */
+    private array $panelsByModel = [];
+
     private bool $frozen = false;
 
     public function __construct(
@@ -83,13 +86,23 @@ final class PanelRegistryImpl implements PanelRegistry
 
     public function forModel(string $modelClass): array
     {
-        return array_values(array_filter(
+        if ($this->frozen && isset($this->panelsByModel[$modelClass])) {
+            return $this->panelsByModel[$modelClass];
+        }
+
+        $matched = array_values(array_filter(
             $this->compiled(),
-            static fn (Panel $panel): bool => array_filter(
+            static fn (Panel $panel): bool => array_any(
                 $panel->subjectModels(),
                 static fn (string $subject): bool => is_a($modelClass, $subject, true),
-            ) !== [],
+            ),
         ));
+
+        if ($this->frozen) {
+            $this->panelsByModel[$modelClass] = $matched;
+        }
+
+        return $matched;
     }
 
     public function defaultFor(string $modelClass): ?Panel
@@ -167,12 +180,11 @@ final class PanelRegistryImpl implements PanelRegistry
             $providers[$id] = $this->replacements[$id] ?? $providerClass;
         }
 
-        $panels = $recipes = $fingerprints = $catalogs = $enums = [];
+        $panels = $recipes = $catalogs = $enums = [];
 
         foreach ($providers as $id => $providerClass) {
             $recipes[$id] = $this->write($id, $providerClass);
             $panels[$id] = $this->compiler->compile($recipes[$id]);
-            $fingerprints[$id] = PanelFingerprint::of($panels[$id], $recipes[$id]);
             $catalogs[$id] = $this->buildCatalog($panels[$id], $recipes[$id]);
             $enums = $this->attachEnums($enums, $id, $recipes[$id]->enums());
         }
@@ -182,10 +194,11 @@ final class PanelRegistryImpl implements PanelRegistry
 
         $this->panels = $panels;
         $this->recipes = $recipes;
-        $this->fingerprints = $fingerprints;
+        $this->fingerprints = [];
         $this->catalogs = $catalogs;
         $this->prefixes = $prefixes;
         $this->enums = $enums;
+        $this->panelsByModel = [];
         $this->frozen = true;
     }
 
@@ -221,9 +234,13 @@ final class PanelRegistryImpl implements PanelRegistry
      */
     public function fingerprint(string $id): string
     {
-        $this->compiled();
+        $panels = $this->compiled();
 
-        return $this->fingerprints[$id] ?? throw $this->unknown($id);
+        if (! isset($panels[$id])) {
+            throw $this->unknown($id);
+        }
+
+        return $this->fingerprints[$id] ??= PanelFingerprint::of($panels[$id], $this->recipes[$id]);
     }
 
     /**
@@ -284,10 +301,8 @@ final class PanelRegistryImpl implements PanelRegistry
                 }
 
                 if (is_string($item) && is_subclass_of($item, BackedEnum::class)) {
-                    foreach (new ReflectionEnum($item)->getCases() as $case) {
-                        $backed = $case->getValue();
-
-                        if ($backed instanceof BackedEnum && is_string($backed->value)) {
+                    foreach ($item::cases() as $backed) {
+                        if (is_string($backed->value)) {
                             $entries[] = [
                                 'definition' => new PermissionDefinition(local: $backed->value, case: $backed),
                                 'source' => $item,

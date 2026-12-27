@@ -53,4 +53,8 @@ it('rejects malformed cache envelopes so callers can recompile rather than hydra
     'non-array payload' => [['@a' => false]],
     'unknown object' => [['@c' => 'MissingObject', 'a' => []]],
     'non-array arguments' => [['@c' => SampleCodecValue::class, 'a' => null]],
+    'internal php class' => [['@c' => SplFileObject::class, 'a' => ['filename' => '/etc/passwd']]],
+    'non-promoted properties class' => [['@c' => SampleCodecLeaky::class, 'a' => ['a' => 1]]],
+    'secret ref class' => [['@c' => SecretRef::class, 'a' => ['value' => 'leaked']]],
+    'unexpected argument name' => [['@c' => SampleCodecValue::class, 'a' => ['extra' => 1]]],
 ]);

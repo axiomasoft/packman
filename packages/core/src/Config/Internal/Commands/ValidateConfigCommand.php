@@ -22,6 +22,8 @@ use UnexpectedValueException;
 #[Internal]
 final class ValidateConfigCommand extends Command
 {
+    private const string URL_WITH_CREDENTIALS = '/([a-z][a-z0-9+.-]*:\/\/)([^\/\s@]*:[^\/\s@]*@)/i';
+
     /** @var list<ConfigReportSectionInterface> */
     private array $sections = [];
 
@@ -239,13 +241,38 @@ final class ValidateConfigCommand extends Command
 
     private function redact(string $text): string
     {
+        $needles = [];
+
         foreach ($this->redactions as $secret) {
-            if ($secret !== '') {
-                $text = str_replace($secret, 'present', $text);
+            if ($secret === '') {
+                continue;
+            }
+
+            $needles[$secret] = true;
+            $needles[rawurlencode($secret)] = true;
+            $needles[urlencode($secret)] = true;
+
+            foreach ([0, JSON_UNESCAPED_SLASHES, JSON_UNESCAPED_UNICODE, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE] as $flags) {
+                $encoded = json_encode($secret, $flags);
+
+                if (is_string($encoded) && strlen($encoded) >= 2) {
+                    $inner = substr($encoded, 1, -1);
+
+                    if ($inner !== '') {
+                        $needles[$inner] = true;
+                    }
+                }
             }
         }
 
-        return $text;
+        $sorted = array_keys($needles);
+        usort($sorted, static fn (string $a, string $b): int => strlen($b) <=> strlen($a));
+
+        foreach ($sorted as $needle) {
+            $text = str_replace($needle, 'present', $text);
+        }
+
+        return preg_replace(self::URL_WITH_CREDENTIALS, '$1<redacted>@', $text) ?? $text;
     }
 
     private function writeLine(string $line): void

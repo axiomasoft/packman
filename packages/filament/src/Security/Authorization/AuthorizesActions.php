@@ -22,19 +22,28 @@ use Filament\Actions\ExportBulkAction;
 use Filament\Actions\ForceDeleteBulkAction;
 use Filament\Actions\ReplicateAction;
 use Filament\Actions\RestoreBulkAction;
+use Filament\Facades\Filament;
 use Filament\Resources\Pages\Page as ResourcePage;
 use Filament\Resources\RelationManagers\RelationManager;
 use Filament\Resources\Resource as FilamentResource;
 use Filament\Tables\Contracts\HasTable;
+use Filament\Widgets\TableWidget;
 use Filament\Widgets\Widget;
 use Illuminate\Auth\Access\Response;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Database\Eloquent\SoftDeletingScope;
 use Livewire\ImplicitlyBoundMethod;
 use Packman\Attributes\Internal;
 use Packman\Filament\Contracts\FilamentSurfaceGate;
+use Packman\Filament\Contracts\WritePdoRefreshingSurfaceGate;
+use Packman\Filament\Internal\Configuration\FilamentOptions;
+use Packman\Filament\Internal\Reflection\ClassTraits;
 use Packman\Filament\Internal\Surface\DefaultFilamentSurfaceGate;
 use Packman\Filament\Internal\Surface\FilamentContext;
+use Packman\Filament\PackmanFilamentPlugin;
 use ReflectionFunction;
+use ReflectionMethod;
 use ReflectionProperty;
 use Throwable;
 
@@ -46,6 +55,9 @@ final class AuthorizesActions
 {
     /** @var list<string> */
     private const array EARLY_BULK_HOOKS = ['beforeFormFilled', 'afterFormFilled', 'beforeFormValidated', 'afterFormValidated', 'mountUsing'];
+
+    /** @var array<class-string, array<string, ?ReflectionProperty>> */
+    private static array $reflectionProperties = [];
 
     public static function configure(Action $action): void
     {
@@ -64,10 +76,10 @@ final class AuthorizesActions
                     return $otherwise ?? Response::allow();
                 }
 
-                // Same rule as AzGuard's AuthorizesActions. A resource-less component is a Page (boot-gated by
-                // RefusesSurfaceBoot), a SimplePage such as login (public by design), or a page of a resource that
-                // another plugin registers without AuthorizesResource (gated by that resource's canX()). Only a
-                // widget table has no gate of its own, so only a widget falls back to deny.
+                // A resource-less component is a Page (boot-gated by RefusesSurfaceBoot), a SimplePage such as login
+                // (public by design), or a page of a resource that another plugin registers without AuthorizesResource
+                // (gated by that resource's canX()). Only a widget table has no gate of its own, so only a widget
+                // falls back to deny.
                 return $otherwise ?? ($livewire instanceof Widget ? Response::deny() : Response::allow());
             }
 
@@ -174,30 +186,87 @@ final class AuthorizesActions
             return;
         }
 
-        $tracking = property_exists($livewire, 'isTrackingDeselectedTableRecords')
-            && new ReflectionProperty($livewire, 'isTrackingDeselectedTableRecords')->getValue($livewire) === true;
+        $tracking = self::readProperty($livewire, 'isTrackingDeselectedTableRecords') === true;
 
-        $selected = self::keys(
-            property_exists($livewire, 'selectedTableRecords')
-                ? new ReflectionProperty($livewire, 'selectedTableRecords')->getValue($livewire)
-                : null,
-        );
+        $selected = self::keys(self::readProperty($livewire, 'selectedTableRecords'));
 
-        self::keys(
-            property_exists($livewire, 'deselectedTableRecords')
-                ? new ReflectionProperty($livewire, 'deselectedTableRecords')->getValue($livewire)
-                : null,
-        );
+        self::keys(self::readProperty($livewire, 'deselectedTableRecords'));
 
         abort_if($tracking && $selected !== [], 403);
 
         $resolved = [];
         $selectionQuery = $livewire->getSelectedTableRecordsQuery();
         $selectionQuery->getQuery()->useWritePdo();
-        $selectionQuery->each(function (Model $record) use ($action, $livewire, &$resolved): void {
-            abort_unless($action->getIndividualRecordAuthorizationResponse($record)->allowed(), 403);
-            $resolved[] = $livewire->getTableRecordKey($record);
-        }, 100);
+
+        $surfaceGate = self::surfaceGate();
+
+        if (
+            $surfaceGate instanceof DefaultFilamentSurfaceGate
+            && $resource !== null
+            && ! self::changesRelation($action)
+            && self::usesDefaultIndividualAuthorization($action)
+        ) {
+            $ability = self::bulkIndividualAbility($action);
+            $user = Filament::auth()->user();
+
+            abort_unless($user !== null && $surfaceGate->checkGuardPanel($context->plugin, $ability, $user), 403);
+
+            $selectionQuery->chunk(100, static function ($records) use ($livewire, $resource, $ability, $context, $user, $surfaceGate, &$resolved): void {
+                if ($records->isEmpty()) {
+                    return;
+                }
+
+                $first = $records->first();
+
+                /** @var list<int|string> $keys */
+                $keys = [];
+                /** @var list<string> $chunkTableKeys */
+                $chunkTableKeys = [];
+
+                foreach ($records as $record) {
+                    $key = $record->getKey();
+                    abort_unless(is_a($record, $resource::getModel(), true) && (is_int($key) || is_string($key)), 403);
+
+                    $keys[] = $key;
+                    $chunkTableKeys[] = $livewire->getTableRecordKey($record);
+                }
+
+                $freshQuery = $first->newQuery();
+                $freshQuery->getQuery()->useWritePdo();
+
+                if (ClassTraits::has($first, SoftDeletes::class) && in_array($ability, ['restore', 'force_delete'], true)) {
+                    $freshQuery->withoutGlobalScope(SoftDeletingScope::class);
+                }
+
+                /** @var array<int|string, Model> $freshByKey */
+                $freshByKey = [];
+
+                foreach ($freshQuery->whereKey(array_values(array_unique($keys)))->get() as $freshRecord) {
+                    $freshKey = $freshRecord->getKey();
+
+                    if (is_int($freshKey) || is_string($freshKey)) {
+                        $freshByKey[$freshKey] = $freshRecord;
+                    }
+                }
+
+                foreach ($keys as $index => $key) {
+                    $freshRecord = $freshByKey[$key] ?? null;
+
+                    abort_unless(
+                        $freshRecord instanceof Model
+                        && $surfaceGate->authorizeFreshRecord($resource, $ability, $freshRecord, $context, $user)->allowed(),
+                        403,
+                    );
+
+                    $resolved[] = $chunkTableKeys[$index];
+                }
+            });
+        } else {
+            $selectionQuery->each(function (Model $record) use ($action, $livewire, &$resolved): void {
+                abort_unless($action->getIndividualRecordAuthorizationResponse($record)->allowed(), 403);
+                $resolved[] = $livewire->getTableRecordKey($record);
+            }, 100);
+        }
 
         if (! $tracking) {
             abort_unless(array_diff($selected, $resolved) === [], 403);
@@ -211,16 +280,29 @@ final class AuthorizesActions
      */
     public static function beforeCall(object $component, string $method, array $params): void
     {
+        $isWidgetTable = $component instanceof Widget && $component instanceof HasTable && $component instanceof HasActions;
+
         if (! in_array($method, ['mountAction', 'callMountedAction'], true)
-            || (! $component instanceof ResourcePage && ! $component instanceof RelationManager)) {
+            || (! $component instanceof ResourcePage && ! $component instanceof RelationManager && ! $isWidgetTable)) {
             return;
         }
 
         $context = FilamentContext::serving();
-        $resource = FilamentContext::resourceOf($component);
 
-        if ($context?->enforced() !== true || $resource === null || $context->excludes('resources', $resource)) {
+        if ($context?->enforced() !== true) {
             return;
+        }
+
+        if ($isWidgetTable) {
+            if ($context->excludes('widgets', $component::class)) {
+                return;
+            }
+        } else {
+            $resource = FilamentContext::resourceOf($component);
+
+            if ($resource === null || $context->excludes('resources', $resource)) {
+                return;
+            }
         }
 
         if ($method === 'mountAction') {
@@ -237,17 +319,38 @@ final class AuthorizesActions
             abort_unless(is_string($name) && is_array($arguments) && is_array($actionContext), 403);
 
             $mounted = property_exists($component, 'mountedActions') ? $component->mountedActions : [];
+            /** @var list<array<string, mixed>|string> $actionStack */
+            $actionStack = [];
+
+            if (is_array($mounted)) {
+                foreach ($mounted as $entry) {
+                    if (is_string($entry)) {
+                        $actionStack[] = $entry;
+                    } elseif (is_array($entry)) {
+                        $normalized = [];
+
+                        foreach ($entry as $k => $v) {
+                            $normalized[(string) $k] = $v;
+                        }
+
+                        $actionStack[] = $normalized;
+                    }
+                }
+            }
+
+            $actionStack[] = ['name' => $name, 'arguments' => $arguments, 'context' => $actionContext];
 
             try {
-                $action = $component->getAction([
-                    ...(is_array($mounted) ? $mounted : []),
-                    ['name' => $name, 'arguments' => $arguments, 'context' => $actionContext],
-                ], isMounting: false);
+                if ($component instanceof ResourcePage || $component instanceof RelationManager || $component instanceof TableWidget) {
+                    $action = $component->getAction($actionStack, isMounting: false);
+                } else {
+                    $action = new ReflectionMethod($component, 'getAction')->invoke($component, $actionStack, false);
+                }
             } catch (ActionNotResolvableException) {
                 return;
             }
         } else {
-            $action = $component->getMountedAction();
+            $action = method_exists($component, 'getMountedAction') ? $component->getMountedAction() : null;
         }
 
         if ($action instanceof BulkAction && self::hasHooks($action, self::EARLY_BULK_HOOKS)) {
@@ -298,7 +401,46 @@ final class AuthorizesActions
      */
     private static function hasHooks(Action $action, array $hooks): bool
     {
-        return array_any($hooks, fn (string $hook): bool => new ReflectionProperty($action, $hook)->getValue($action) !== null);
+        return array_any($hooks, static fn (string $hook): bool => self::readProperty($action, $hook) !== null);
+    }
+
+    private static function usesDefaultIndividualAuthorization(BulkAction $action): bool
+    {
+        $resolver = self::readProperty($action, 'authorizeIndividualRecords');
+
+        if (! $resolver instanceof Closure) {
+            return false;
+        }
+
+        $scope = new ReflectionFunction($resolver)->getClosureScopeClass()?->getName();
+
+        return $scope === self::class || $scope === PackmanFilamentPlugin::class;
+    }
+
+    private static function bulkIndividualAbility(BulkAction $action): string
+    {
+        return match (true) {
+            $action instanceof DeleteBulkAction => 'delete',
+            $action instanceof ForceDeleteBulkAction => 'force_delete',
+            $action instanceof RestoreBulkAction => 'restore',
+            self::exports($action) => 'view',
+            default => self::ability($action),
+        };
+    }
+
+    private static function readProperty(object $target, string $property): mixed
+    {
+        $class = $target::class;
+
+        if (! array_key_exists($property, self::$reflectionProperties[$class] ?? [])) {
+            self::$reflectionProperties[$class][$property] = property_exists($target, $property)
+                ? new ReflectionProperty($target, $property)
+                : null;
+        }
+
+        $reflection = self::$reflectionProperties[$class][$property];
+
+        return $reflection?->getValue($target);
     }
 
     private static function writesOwnerRow(Action $action): bool
@@ -336,7 +478,7 @@ final class AuthorizesActions
         $context = FilamentContext::current();
         $surfaceGate = self::surfaceGate();
 
-        if (! ($surfaceGate instanceof DefaultFilamentSurfaceGate && $context !== null && $context->enforced() && ! $context->excludes('resources', $owner[0]))) {
+        if (! ($surfaceGate instanceof WritePdoRefreshingSurfaceGate && $context !== null && $context->enforced() && ! $context->excludes('resources', $owner[0]))) {
             $ownerQuery = $ownerRecord->newQuery();
             $ownerQuery->getQuery()->useWritePdo();
             $fresh = $ownerQuery->whereKey($ownerRecord->getKey())->first();
@@ -364,13 +506,25 @@ final class AuthorizesActions
         }
 
         $name = FilamentContext::ability($action->getName() ?? 'unnamed');
+        $aliases = self::abilityAliases();
 
-        return match ($name) {
-            'edit' => 'update',
-            'revoke' => 'delete',
-            'why', 'why_grant' => 'view',
-            default => $name,
-        };
+        return $aliases[$name] ?? $name;
+    }
+
+    /** @return array<string, string> */
+    private static function abilityAliases(): array
+    {
+        $plugin = FilamentContext::serving()?->plugin;
+
+        if ($plugin instanceof PackmanFilamentPlugin) {
+            return $plugin->getAbilityAliases();
+        }
+
+        if (app()->bound(FilamentOptions::class)) {
+            return resolve(FilamentOptions::class)->abilityAliases;
+        }
+
+        return FilamentOptions::DEFAULT_ABILITY_ALIASES;
     }
 
     private static function surfaceGate(): FilamentSurfaceGate

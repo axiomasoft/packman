@@ -32,7 +32,7 @@ final readonly class RepositoryModuleRegistryCache implements ModuleRegistryCach
         // A bumped version routes to a fresh key — the stale one is left to
         // expire on its own TTL, so no cross-node forget() is needed. NO
         // tags(): the account id already namespaces the key.
-        $key = sprintf('%s:account:%s:v%d:enabled', $this->options->cachePrefix, $accountId, $version);
+        $key = sprintf('%s:account:%s:v%d:enabled', $this->options->cachePrefix, hash('sha256', $accountId), $version);
 
         $store = $this->store instanceof Closure ? ($this->store)() : $this->store;
 

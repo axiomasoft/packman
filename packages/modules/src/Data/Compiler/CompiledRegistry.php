@@ -19,6 +19,7 @@ use Packman\Modules\Data\Extenders\Routes;
 use Packman\Modules\Data\Extenders\Workflow;
 use Packman\Modules\Exceptions\Compiler\CompilationException;
 use ReflectionClass;
+use ReflectionProperty;
 
 /**
  * @phpstan-type RegistryPayload array{entities?: array<string, array{handle: string, model: class-string, table: string, module: string, labelSingular: string, labelPlural: string, capabilities: list<string>, fields: list<array{handle: string, type: 'string'|'int'|'decimal'|'bool'|'date'|'datetime'|'json'|'money'|'relation'|'enum', required?: bool, searchable?: bool, meta?: array<string, mixed>|null}>, titleAttribute: string|null}>, entityFields?: list<array{extender: array<string, mixed>, declaringModule: string, sleeping: bool}>, permissions?: list<array<string, mixed>>, api?: list<array<string, mixed>>, filament?: list<array<string, mixed>>, menu?: list<array<string, mixed>>, routes?: list<array<string, mixed>>, workflow?: list<array<string, mixed>>, settings?: list<array{namespace: string, definition: array<string, mixed>}>, featureFlags?: list<array{key: string, default: bool, module: string|null, payload: mixed}>, schema?: string, fingerprint?: string, compiler?: array<string, mixed>, modules?: list<array<string, mixed>>, extensions?: list<array<string, mixed>>, replacements?: list<array<string, mixed>>, listeners?: array<string, array<class-string, list<class-string>>>}
@@ -78,10 +79,13 @@ final readonly class CompiledRegistry
         public array $extensions = [],
         public array $replacements = [],
     ) {
+        $slices = $this->projectSlices();
         $this->schemaVersion = self::SCHEMA;
-        $this->fingerprint = $fingerprint !== '' ? $fingerprint : self::hashCanonical(compiler: $compiler, modules: $modules, extensions: $extensions, replacements: $replacements);
+        $this->fingerprint = $fingerprint !== ''
+            ? $fingerprint
+            : self::hashArtifact(slices: $slices, compiler: $compiler, modules: $modules, extensions: $extensions, replacements: $replacements);
         $this->snapshot = [
-            ...$this->projectSlices(),
+            ...$slices,
             'schema' => $this->schemaVersion,
             'fingerprint' => $this->fingerprint,
             'compiler' => $compiler,
@@ -106,6 +110,33 @@ final readonly class CompiledRegistry
             featureFlags: [],
             listeners: [],
         );
+    }
+
+    /**
+     * Returns a copy whose 7 mutable extender slices are shallow-cloned while reusing
+     * immutable definitions, fingerprint, listeners, and the cached scalar snapshot.
+     */
+    public function detachedCopy(): self
+    {
+        return clone $this;
+    }
+
+    public function __clone(): void
+    {
+        $this->entityFields = array_map(
+            static fn (CompiledEntityField $field): CompiledEntityField => new CompiledEntityField(
+                extender: clone $field->extender,
+                declaringModule: $field->declaringModule,
+                sleeping: $field->sleeping,
+            ),
+            $this->entityFields,
+        );
+        $this->permissions = array_map(static fn (Permissions $item): Permissions => clone $item, $this->permissions);
+        $this->api = array_map(static fn (Api $item): Api => clone $item, $this->api);
+        $this->filament = array_map(static fn (Filament $item): Filament => clone $item, $this->filament);
+        $this->menu = array_map(static fn (Menu $item): Menu => clone $item, $this->menu);
+        $this->routes = array_map(static fn (Routes $item): Routes => clone $item, $this->routes);
+        $this->workflow = array_map(static fn (Workflow $item): Workflow => clone $item, $this->workflow);
     }
 
     /**
@@ -160,7 +191,25 @@ final readonly class CompiledRegistry
         self::assertPayload($data);
         assert(is_string($data['fingerprint']));
 
-        $expected = self::hashCanonical(compiler: $data['compiler'] ?? [], modules: $data['modules'] ?? [], extensions: $data['extensions'] ?? [], replacements: $data['replacements'] ?? []);
+        $expected = self::hashArtifact(
+            slices: [
+                'entities' => $data['entities'] ?? [],
+                'entityFields' => $data['entityFields'] ?? [],
+                'permissions' => $data['permissions'] ?? [],
+                'api' => $data['api'] ?? [],
+                'filament' => $data['filament'] ?? [],
+                'menu' => $data['menu'] ?? [],
+                'routes' => $data['routes'] ?? [],
+                'workflow' => $data['workflow'] ?? [],
+                'settings' => $data['settings'] ?? [],
+                'featureFlags' => $data['featureFlags'] ?? [],
+                'listeners' => $data['listeners'] ?? [],
+            ],
+            compiler: $data['compiler'] ?? [],
+            modules: $data['modules'] ?? [],
+            extensions: $data['extensions'] ?? [],
+            replacements: $data['replacements'] ?? [],
+        );
 
         if (! hash_equals($expected, $data['fingerprint'])) {
             throw CompilationException::corruptArtifact('fingerprint mismatch');
@@ -316,6 +365,27 @@ final readonly class CompiledRegistry
         return hash('sha256', self::SCHEMA."\0".json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
     }
 
+    /**
+     * @param  array<string, mixed>  $slices
+     * @param  array<string, mixed>  $compiler
+     * @param  list<array<string, mixed>>  $modules
+     * @param  list<array<string, mixed>>  $extensions
+     * @param  list<array<string, mixed>>  $replacements
+     */
+    private static function hashArtifact(array $slices, array $compiler, array $modules, array $extensions, array $replacements): string
+    {
+        $payload = self::canonical([
+            'schema' => self::SCHEMA,
+            'compiler' => $compiler,
+            'modules' => $modules,
+            'extensions' => $extensions,
+            'replacements' => $replacements,
+            'slices' => $slices,
+        ]);
+
+        return hash('sha256', self::SCHEMA."\0".json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+    }
+
     private static function canonical(mixed $value): mixed
     {
         if (! is_array($value)) {
@@ -373,12 +443,31 @@ final readonly class CompiledRegistry
      */
     public static function extenderFromArray(string $class, array $data): Extender
     {
-        $reflection = new ReflectionClass($class);
+        /** @var array<class-string, ReflectionClass<object>> $reflections */
+        static $reflections = [];
+        /** @var array<class-string, array<string, ReflectionProperty>> $propertiesByClass */
+        static $propertiesByClass = [];
+
+        if (! isset($reflections[$class])) {
+            $reflection = new ReflectionClass($class);
+            $properties = [];
+
+            foreach ($reflection->getProperties() as $property) {
+                $properties[$property->getName()] = $property;
+            }
+
+            $reflections[$class] = $reflection;
+            $propertiesByClass[$class] = $properties;
+        }
+
+        $reflection = $reflections[$class];
+        $properties = $propertiesByClass[$class];
         $extender = $reflection->newInstanceWithoutConstructor();
+        assert($extender instanceof $class);
 
         foreach ($data as $property => $value) {
-            if ($reflection->hasProperty($property)) {
-                $reflection->getProperty($property)->setValue($extender, $value);
+            if (isset($properties[$property])) {
+                $properties[$property]->setValue($extender, $value);
             }
         }
 

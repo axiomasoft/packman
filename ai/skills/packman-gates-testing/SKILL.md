@@ -7,23 +7,23 @@ description: Run Packman's 16 quality gates, PHPStan level max, Pint, Rector, SQ
 
 ## Mandatory Verification Sequence
 
-Execute through `./bin/php84` after code or contract edits:
+Execute through `./bin/php85` after code or contract edits:
 
 ```bash
-./bin/php84 bin/packman php-api --write
-./bin/php84 bin/packman error-codes --write
-./bin/php84 bin/packman config-schema --write
-./bin/php84 bin/packman ai:sync
-./bin/php84 composer refactor:check
-./bin/php84 composer lint:check
-./bin/php84 composer analyse
-./bin/php84 composer gate
-./bin/php84 composer php-api
-./bin/php84 composer error-codes
-./bin/php84 composer config-schema
-./bin/php84 composer ai:sync
-./bin/php84 composer test
-./bin/php84 composer test:pg
+./bin/php85 bin/packman php-api --write
+./bin/php85 bin/packman error-codes --write
+./bin/php85 bin/packman config-schema --write
+./bin/php85 bin/packman ai:sync
+./bin/php85 composer refactor:check
+./bin/php85 composer lint:check
+./bin/php85 composer analyse
+./bin/php85 composer gate
+./bin/php85 composer php-api
+./bin/php85 composer error-codes
+./bin/php85 composer config-schema
+./bin/php85 composer ai:sync
+./bin/php85 composer test
+./bin/php85 composer test:pg
 ```
 
 ## Rules for Tests & Fixtures

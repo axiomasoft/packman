@@ -6,6 +6,7 @@ namespace Packman\DevTools\Internal\Gates;
 
 use LogicException;
 use Packman\Attributes\Internal;
+use PhpParser\Node\Name\FullyQualified;
 use PhpParser\Node\Stmt;
 use PhpParser\Node\Stmt\ClassLike;
 use PhpParser\Node\Stmt\GroupUse;
@@ -13,6 +14,7 @@ use PhpParser\Node\Stmt\Namespace_;
 use PhpParser\Node\Stmt\Use_;
 use PhpParser\NodeFinder;
 use PhpParser\NodeTraverser;
+use PhpParser\NodeVisitor\CloningVisitor;
 use PhpParser\NodeVisitor\NameResolver;
 use PhpParser\Parser;
 use PhpParser\ParserFactory;
@@ -23,8 +25,10 @@ use SplFileInfo;
 /**
  * Shared file walker and AST helper reused across devtools quality gates.
  *
- * Cache compressed copies of the trees when zlib is available. Decoding creates
- * fresh nodes so caller mutations never affect subsequent reads.
+ * Inside an active {@see GateRunCache} run, parsed and name-resolved trees are
+ * shared read-only for the duration of that run and released on completion.
+ * Outside a run, standalone callers receive compressed/cloned copies so caller
+ * mutations never affect subsequent reads.
  */
 #[Internal]
 final class GateFileWalker
@@ -44,6 +48,9 @@ final class GateFileWalker
     /** @var array<string, list<string>> */
     private static array $internals = [];
 
+    /** @var array<string, list<string>> */
+    private static array $referenced = [];
+
     /** @var array<string, string|null> */
     private static array $resolved = [];
 
@@ -58,25 +65,47 @@ final class GateFileWalker
         self::$statements = [];
         self::$imports = [];
         self::$internals = [];
+        self::$referenced = [];
         self::$resolved = [];
     }
 
     /** @return list<string> */
     public function phpFiles(string $directory): array
     {
+        return $this->filesByExtension($directory, 'php');
+    }
+
+    /** @return list<string> */
+    public function filesByExtension(string $directory, string $extension): array
+    {
+        $runCache = GateRunCache::current();
+        $cacheKey = $directory."\0".$extension;
+
+        if ($runCache !== null && array_key_exists($cacheKey, $runCache->filesByDirExt)) {
+            return $runCache->filesByDirExt[$cacheKey];
+        }
+
         if (! is_dir($directory)) {
+            if ($runCache !== null) {
+                $runCache->filesByDirExt[$cacheKey] = [];
+            }
+
             return [];
         }
 
         $files = [];
         $iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($directory));
         foreach ($iterator as $file) {
-            if ($file instanceof SplFileInfo && $file->isFile() && $file->getExtension() === 'php') {
+            if ($file instanceof SplFileInfo && $file->isFile() && $file->getExtension() === $extension) {
                 $files[] = $file->getPathname();
             }
         }
 
         sort($files, SORT_STRING);
+
+        if ($runCache !== null) {
+            $runCache->filesByDirExt[$cacheKey] = $files;
+        }
 
         return $files;
     }
@@ -90,9 +119,33 @@ final class GateFileWalker
             : $fullPath;
     }
 
+    public function rawContents(string $phpFile): ?string
+    {
+        $runCache = GateRunCache::current();
+
+        if ($runCache !== null && array_key_exists($phpFile, $runCache->rawContents)) {
+            return $runCache->rawContents[$phpFile];
+        }
+
+        $code = file_get_contents($phpFile);
+        $result = is_string($code) ? $code : null;
+
+        if ($runCache !== null) {
+            $runCache->rawContents[$phpFile] = $result;
+        }
+
+        return $result;
+    }
+
     /** @return ?list<Stmt> */
     public function parseAst(string $phpFile): ?array
     {
+        $runCache = GateRunCache::current();
+
+        if ($runCache !== null) {
+            return $this->runParsedStatements($runCache, $phpFile);
+        }
+
         $source = $this->source($phpFile);
 
         if ($source === null) {
@@ -104,12 +157,18 @@ final class GateFileWalker
 
     /**
      * Name-resolved statements. The resolved tree is cached once per source hash
-     * and every caller receives its own copy.
+     * and every standalone caller receives its own copy.
      *
      * @return ?list<Stmt>
      */
     public function resolvedAst(string $phpFile): ?array
     {
+        $runCache = GateRunCache::current();
+
+        if ($runCache !== null) {
+            return $this->runResolvedStatements($runCache, $phpFile);
+        }
+
         $source = $this->source($phpFile);
 
         if ($source === null) {
@@ -122,6 +181,27 @@ final class GateFileWalker
     /** @return list<string> */
     public function importedSymbols(string $phpFile): array
     {
+        $runCache = GateRunCache::current();
+
+        if ($runCache !== null) {
+            if (array_key_exists($phpFile, $runCache->imports)) {
+                return $runCache->imports[$phpFile];
+            }
+
+            $ast = array_key_exists($phpFile, $runCache->resolvedAsts)
+                ? $runCache->resolvedAsts[$phpFile]
+                : $this->runParsedStatements($runCache, $phpFile);
+
+            if ($ast === null) {
+                return $runCache->imports[$phpFile] = [];
+            }
+
+            $imports = [];
+            $this->collectUseNodes($ast, $imports);
+
+            return $runCache->imports[$phpFile] = array_values(array_unique($imports));
+        }
+
         $source = $this->source($phpFile);
 
         if ($source === null) {
@@ -150,8 +230,66 @@ final class GateFileWalker
     }
 
     /** @return list<string> */
+    public function referencedSymbols(string $phpFile): array
+    {
+        $runCache = GateRunCache::current();
+
+        if ($runCache !== null) {
+            if (array_key_exists($phpFile, $runCache->referenced)) {
+                return $runCache->referenced[$phpFile];
+            }
+
+            $ast = $this->runResolvedStatements($runCache, $phpFile);
+
+            return $runCache->referenced[$phpFile] = $ast === null ? [] : $this->extractReferencedSymbols($ast);
+        }
+
+        $source = $this->source($phpFile);
+
+        if ($source === null) {
+            return [];
+        }
+
+        $key = $source['key'];
+
+        if (array_key_exists($key, self::$referenced)) {
+            return self::$referenced[$key];
+        }
+
+        $ast = $this->resolvedStatements($key, $source['code']);
+
+        if ($ast === null) {
+            self::$referenced[$key] = [];
+
+            return [];
+        }
+
+        self::$referenced[$key] = $this->extractReferencedSymbols($ast);
+
+        return self::$referenced[$key];
+    }
+
+    /** @return list<string> */
     public function internalSymbols(string $phpFile): array
     {
+        $runCache = GateRunCache::current();
+
+        if ($runCache !== null) {
+            if (array_key_exists($phpFile, $runCache->internals)) {
+                return $runCache->internals[$phpFile];
+            }
+
+            $code = $this->rawContents($phpFile);
+
+            if ($code === null || $code === '' || ! str_contains($code, 'Internal')) {
+                return $runCache->internals[$phpFile] = [];
+            }
+
+            $ast = $this->runResolvedStatements($runCache, $phpFile);
+
+            return $runCache->internals[$phpFile] = $ast === null ? [] : $this->extractInternalSymbols($ast);
+        }
+
         $source = $this->source($phpFile);
 
         if ($source === null) {
@@ -164,6 +302,10 @@ final class GateFileWalker
             return self::$internals[$key];
         }
 
+        if (! str_contains($source['code'], 'Internal')) {
+            return self::$internals[$key] = [];
+        }
+
         $ast = $this->resolvedStatements($key, $source['code']);
 
         if ($ast === null) {
@@ -172,6 +314,38 @@ final class GateFileWalker
             return [];
         }
 
+        self::$internals[$key] = $this->extractInternalSymbols($ast);
+
+        return self::$internals[$key];
+    }
+
+    /**
+     * @param  list<Stmt>  $ast
+     * @return list<string>
+     */
+    private function extractReferencedSymbols(array $ast): array
+    {
+        /** @var list<FullyQualified> $names */
+        $names = (new NodeFinder)->findInstanceOf($ast, FullyQualified::class);
+        $symbols = [];
+
+        foreach ($names as $name) {
+            $fqcn = $name->toString();
+
+            if (! in_array(strtolower($fqcn), ['self', 'parent', 'static'], true)) {
+                $symbols[] = $fqcn;
+            }
+        }
+
+        return array_values(array_unique($symbols));
+    }
+
+    /**
+     * @param  list<Stmt>  $ast
+     * @return list<string>
+     */
+    private function extractInternalSymbols(array $ast): array
+    {
         $types = (new NodeFinder)->findInstanceOf($ast, ClassLike::class);
         $internal = [];
 
@@ -189,9 +363,72 @@ final class GateFileWalker
             }
         }
 
-        self::$internals[$key] = $internal;
+        return $internal;
+    }
 
-        return self::$internals[$key];
+    /**
+     * @return list<Stmt>|null
+     */
+    private function runParsedStatements(GateRunCache $runCache, string $phpFile): ?array
+    {
+        if (array_key_exists($phpFile, $runCache->parsedAsts)) {
+            return $runCache->parsedAsts[$phpFile];
+        }
+
+        $code = $this->rawContents($phpFile);
+
+        if ($code === null || $code === '') {
+            return $runCache->parsedAsts[$phpFile] = null;
+        }
+
+        $parsed = $this->parser->parse($code);
+
+        return $runCache->parsedAsts[$phpFile] = $parsed === null ? null : array_values($parsed);
+    }
+
+    /**
+     * @return list<Stmt>|null
+     */
+    private function runResolvedStatements(GateRunCache $runCache, string $phpFile): ?array
+    {
+        if (array_key_exists($phpFile, $runCache->resolvedAsts)) {
+            return $runCache->resolvedAsts[$phpFile];
+        }
+
+        if (array_key_exists($phpFile, $runCache->parsedAsts)) {
+            $base = $runCache->parsedAsts[$phpFile];
+
+            if ($base === null) {
+                return $runCache->resolvedAsts[$phpFile] = null;
+            }
+
+            $traverser = new NodeTraverser(new CloningVisitor, new NameResolver);
+            $traversed = $traverser->traverse($base);
+        } else {
+            $code = $this->rawContents($phpFile);
+
+            if ($code === null || $code === '') {
+                return $runCache->resolvedAsts[$phpFile] = null;
+            }
+
+            $parsed = $this->parser->parse($code);
+
+            if ($parsed === null) {
+                return $runCache->resolvedAsts[$phpFile] = null;
+            }
+
+            $traversed = new NodeTraverser(new NameResolver)->traverse(array_values($parsed));
+        }
+
+        $resolved = [];
+
+        foreach ($traversed as $node) {
+            if ($node instanceof Stmt) {
+                $resolved[] = $node;
+            }
+        }
+
+        return $runCache->resolvedAsts[$phpFile] = $resolved;
     }
 
     /**
@@ -253,7 +490,7 @@ final class GateFileWalker
             $path = $phpFile;
         }
 
-        return $path."\0".hash('sha256', $contents);
+        return $path."\0".hash('xxh128', $contents);
     }
 
     /**

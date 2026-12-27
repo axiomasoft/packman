@@ -10,6 +10,7 @@ use Packman\Context\Contracts\ContextResolverInterface;
 use Packman\Context\Exceptions\ScopeUnavailableException;
 use Packman\Modules\Contracts\Registry\ModuleRegistry;
 use Packman\Modules\Data\Compiler\CompiledRegistry;
+use Packman\Modules\Internal\Registry\CompiledModuleRegistry;
 
 #[Internal]
 final class ManifestListeners
@@ -46,8 +47,15 @@ final class ManifestListeners
                             return null;
                         }
 
-                        if (! $this->modules->isActive(name: $module, ctx: $context)
-                            || ! in_array($listener, $this->modules->compiled()->listeners[$module][$event] ?? [], true)) {
+                        if (! $this->modules->isActive(name: $module, ctx: $context)) {
+                            return null;
+                        }
+
+                        $hasListener = $this->modules instanceof CompiledModuleRegistry
+                            ? $this->modules->hasListener(module: $module, event: $event, listener: $listener)
+                            : in_array($listener, $this->modules->compiled()->listeners[$module][$event] ?? [], true);
+
+                        if (! $hasListener) {
                             return null;
                         }
 

@@ -45,6 +45,9 @@ final class FilamentSecurityRegistrar implements PackageRegistrar
     /** @var WeakMap<LivewireManager, true>|null */
     private static ?WeakMap $attached = null;
 
+    /** @var WeakMap<Application, true>|null */
+    private static ?WeakMap $bootedApps = null;
+
     #[Override]
     public function register(Application $app): void
     {
@@ -56,6 +59,14 @@ final class FilamentSecurityRegistrar implements PackageRegistrar
     #[Override]
     public function boot(Application $app): void
     {
+        self::$bootedApps ??= new WeakMap;
+
+        if (isset(self::$bootedApps[$app])) {
+            return;
+        }
+
+        self::$bootedApps[$app] = true;
+
         if (class_exists(DownloadExport::class) && $app->make(FilamentOptions::class)->refuseUnverifiableDownloads) {
             $app->bindIf(DownloadExport::class, RefusesUnverifiableDownload::class);
         }
@@ -135,11 +146,19 @@ final class FilamentSecurityRegistrar implements PackageRegistrar
         $middlewareClass = $app->make(Router::class)->getMiddleware()[self::PANEL_MIDDLEWARE] ?? null;
 
         if (is_string($middlewareClass)) {
-            $livewire->addPersistentMiddleware($middlewareClass);
+            $normalized = explode(':', $middlewareClass, 2)[0];
+
+            if ($normalized !== '') {
+                $livewire->addPersistentMiddleware($normalized);
+            }
         }
 
         foreach ($app->make(FilamentOptions::class)->persistentMiddleware as $middleware) {
-            $livewire->addPersistentMiddleware($middleware);
+            $normalized = explode(':', $middleware, 2)[0];
+
+            if ($normalized !== '') {
+                $livewire->addPersistentMiddleware($normalized);
+            }
         }
     }
 }

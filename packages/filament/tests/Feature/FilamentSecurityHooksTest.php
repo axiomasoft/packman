@@ -14,16 +14,20 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use Livewire\Livewire;
 use Packman\Filament\PackmanFilamentPlugin;
+use Packman\Filament\Security\Authorization\AuthorizesActions;
 use Packman\Filament\Security\Authorization\AuthorizesExports;
 use Packman\Filament\Tests\Support\FilamentTestListOrders;
 use Packman\Filament\Tests\Support\FilamentTestNoPolicyModel;
 use Packman\Filament\Tests\Support\FilamentTestOrder;
+use Packman\Filament\Tests\Support\FilamentTestOrderProductsRelationManager;
 use Packman\Filament\Tests\Support\FilamentTestOrderResource;
 use Packman\Filament\Tests\Support\FilamentTestProduct;
+use Packman\Filament\Tests\Support\FilamentTestProductResource;
 use Packman\Filament\Tests\Support\FilamentTestProductsRelationManager;
 use Packman\Filament\Tests\Support\FilamentTestReportsPage;
 use Packman\Filament\Tests\Support\FilamentTestState;
 use Packman\Filament\Tests\Support\FilamentTestStatsWidget;
+use Packman\Filament\Tests\Support\FilamentTestTableWidget;
 use Packman\Filament\Tests\Support\FilamentTestUser;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 
@@ -36,9 +40,9 @@ beforeEach(function (): void {
         ->default()
         ->path('admin')
         ->login()
-        ->resources([FilamentTestOrderResource::class])
+        ->resources([FilamentTestOrderResource::class, FilamentTestProductResource::class])
         ->pages([FilamentTestReportsPage::class])
-        ->widgets([FilamentTestStatsWidget::class])
+        ->widgets([FilamentTestStatsWidget::class, FilamentTestTableWidget::class])
         ->plugin(PackmanFilamentPlugin::make()->enforce());
 
     $this->activatePanel($panel);
@@ -230,4 +234,135 @@ it('denies exports when a second or later-chunk record fails per-row view author
     FilamentTestOrder::query()->whereKey(105)->update(['locked' => false]);
     (new AuthorizesExports)($exportAction);
     expect(true)->toBeTrue();
+});
+
+it('enforces owner-record view authorization on RelationManager mount, hydrate, calls, and exports', function (): void {
+    $user = FilamentTestUser::query()->findOrFail(1);
+    $this->actingAs($user);
+
+    $allowOrderView = true;
+    Gate::define('products.view_any', static fn (): bool => true);
+    Gate::define('products.view', static fn (): bool => true);
+    Gate::define('orders.view', static function (FilamentTestUser $actor, ?FilamentTestOrder $record = null) use (&$allowOrderView): bool {
+        return $allowOrderView && ($record === null || ! $record->locked);
+    });
+
+    $order = FilamentTestOrder::query()->findOrFail(1);
+    $wrongOwner = FilamentTestProduct::query()->findOrFail(1);
+    $unsavedOwner = new FilamentTestOrder(['number' => 'UNSAVED']);
+
+    // Mismatched model class or unsaved (null key) owner record is rejected.
+    expect(FilamentTestOrderProductsRelationManager::canViewForRecord($wrongOwner, FilamentTestListOrders::class))->toBeFalse()
+        ->and(FilamentTestOrderProductsRelationManager::canViewForRecord($unsavedOwner, FilamentTestListOrders::class))->toBeFalse()
+        ->and(FilamentTestOrderProductsRelationManager::canViewForRecord($order, FilamentTestListOrders::class))->toBeTrue();
+
+    Livewire::test(FilamentTestOrderProductsRelationManager::class, [
+        'ownerRecord' => $wrongOwner,
+        'pageClass' => FilamentTestListOrders::class,
+    ])->assertForbidden();
+
+    Livewire::test(FilamentTestOrderProductsRelationManager::class, [
+        'ownerRecord' => $unsavedOwner,
+        'pageClass' => FilamentTestListOrders::class,
+    ])->assertForbidden();
+
+    // Mounting succeeds while orders.view is granted and order is unlocked.
+    $testable = Livewire::test(FilamentTestOrderProductsRelationManager::class, [
+        'ownerRecord' => $order,
+        'pageClass' => FilamentTestListOrders::class,
+    ])->assertSuccessful();
+
+    // Export succeeds while owner is viewable.
+    $exportAction = ExportAction::make('export')->livewire($testable->instance());
+    (new AuthorizesExports)($exportAction);
+
+    // Flipping policy lock in DB aborts subsequent hydrate/call and export with 403 despite products.view_any/view.
+    FilamentTestOrder::query()->whereKey(1)->update(['locked' => true]);
+
+    expect(static fn () => (new AuthorizesExports)($exportAction))
+        ->toThrow(HttpException::class);
+
+    $testable->call('$refresh')->assertForbidden();
+
+    // Revoking orders.view while unlocked aborts mount, canViewForRecord, and export.
+    FilamentTestOrder::query()->whereKey(1)->update(['locked' => false]);
+    $allowOrderView = false;
+
+    expect(FilamentTestOrderProductsRelationManager::canViewForRecord($order, FilamentTestListOrders::class))->toBeFalse();
+
+    Livewire::test(FilamentTestOrderProductsRelationManager::class, [
+        'ownerRecord' => $order,
+        'pageClass' => FilamentTestListOrders::class,
+    ])->assertForbidden();
+
+    expect(static fn () => (new AuthorizesExports)($exportAction))
+        ->toThrow(HttpException::class);
+});
+
+it('guards TableWidget bulk action early hooks in AuthorizesActions::beforeCall()', function (): void {
+    $user = FilamentTestUser::query()->findOrFail(1);
+    $this->actingAs($user);
+    grantAbilities(['widgets.filament-test-table-widget']);
+
+    FilamentTestTableWidget::$earlyHookExecuted = false;
+
+    Livewire::test(FilamentTestTableWidget::class)
+        ->set('selectedTableRecords', ['1'])
+        ->call('mountAction', 'widgetPurge', [], ['table' => true, 'bulk' => true])
+        ->assertForbidden();
+
+    expect(FilamentTestTableWidget::$earlyHookExecuted)->toBeFalse();
+});
+
+it('authorizes 150 bulk-selected records in chunked write-PDO queries while still refusing late-chunk denials and forged keys', function (): void {
+    $user = FilamentTestUser::query()->findOrFail(1);
+    $this->actingAs($user);
+
+    Gate::define('orders.view_any', static fn (): bool => true);
+    Gate::define('orders.view', static fn (): bool => true);
+    Gate::define('orders.archive_any', static fn (): bool => true);
+    Gate::define('orders.archive', static fn (FilamentTestUser $actor, ?FilamentTestOrder $order = null): bool => $order === null || ! $order->locked);
+
+    $rows = [];
+    $selectedKeys = ['1'];
+    for ($id = 3; $id <= 151; $id++) {
+        $rows[] = ['id' => $id, 'number' => "ORD-{$id}", 'secret' => false, 'locked' => false];
+        $selectedKeys[] = (string) $id;
+    }
+    FilamentTestOrder::query()->insert($rows);
+
+    $executed = 0;
+    FilamentTestState::$toolbarActions = [
+        BulkAction::make('archive')->action(static function () use (&$executed): void {
+            $executed++;
+        }),
+    ];
+
+    $testable = Livewire::test(FilamentTestListOrders::class)
+        ->set('selectedTableRecords', $selectedKeys);
+
+    // Measure queries strictly for AuthorizesActions::__invoke() over all 150 selected records.
+    $component = $testable->instance();
+    $action = $component->getAction([['name' => 'archive', 'arguments' => [], 'context' => ['table' => true, 'bulk' => true]]], isMounting: false);
+    expect($action)->toBeInstanceOf(BulkAction::class);
+
+    DB::flushQueryLog();
+    DB::enableQueryLog();
+    (new AuthorizesActions)($action);
+    $queries = DB::getQueryLog();
+    DB::disableQueryLog();
+
+    expect(count($queries))->toBeLessThanOrEqual(8);
+
+    // Locking record #120 (in chunk 2) in the DB must abort 403 on fresh write-PDO check.
+    FilamentTestOrder::query()->whereKey(120)->update(['locked' => true]);
+
+    expect(static fn () => (new AuthorizesActions)($action))
+        ->toThrow(HttpException::class);
+
+    // Unlocking #120 and injecting a forged/unselected key '9999' must still abort 403.
+    FilamentTestOrder::query()->whereKey(120)->update(['locked' => false]);
+    $testable->set('selectedTableRecords', [...$selectedKeys, '9999']);
+    expect(static fn () => (new AuthorizesActions)($action))
+        ->toThrow(HttpException::class);
 });

@@ -10,6 +10,7 @@ use Packman\Config\Exceptions\InvalidConfiguration;
 use Packman\Config\Internal\ConfigNormalizer;
 use Packman\Config\Internal\ConfigSections;
 use Packman\Config\Laravel\ConfigurationValidator;
+use Packman\Config\Laravel\ConfiguredImplementation;
 
 final readonly class StubSampleOptions implements OptionsFactory
 {
@@ -76,13 +77,79 @@ it('redacts SecretRef from string, dump, json, and serialization', function (): 
     $dump = ob_get_clean();
 
     $encoded = json_encode($secret);
+    $exported = var_export($secret, true);
+    $cast = (array) $secret;
 
     expect($dump)->toBeString()
         ->and($dump)->not->toContain($plaintext)
         ->and($dump)->toContain('[redacted]')
-        ->and($encoded)->toBeString()
-        ->and($encoded)->not->toContain($plaintext)
+        ->and($encoded)->toBe('"[redacted]"')
+        ->and($exported)->not->toContain($plaintext)
+        ->and($cast)->toBe([])
         ->and(fn () => serialize($secret))->toThrow(LogicException::class);
+});
+
+it('parses PACKMAN_ALLOW_UNSAFE strictly in packages/core/config/packman.php', function (string $envValue, bool $expected): void {
+    $previous = getenv('PACKMAN_ALLOW_UNSAFE');
+    $previousEnv = $_ENV['PACKMAN_ALLOW_UNSAFE'] ?? null;
+    $previousServer = $_SERVER['PACKMAN_ALLOW_UNSAFE'] ?? null;
+
+    try {
+        putenv('PACKMAN_ALLOW_UNSAFE='.$envValue);
+        $_ENV['PACKMAN_ALLOW_UNSAFE'] = $envValue;
+        $_SERVER['PACKMAN_ALLOW_UNSAFE'] = $envValue;
+
+        $loaded = require __DIR__.'/../../config/packman.php';
+        expect($loaded['unsafe']['allow_in_production'])->toBe($expected);
+    } finally {
+        if ($previous === false) {
+            putenv('PACKMAN_ALLOW_UNSAFE');
+        } else {
+            putenv('PACKMAN_ALLOW_UNSAFE='.$previous);
+        }
+
+        if ($previousEnv === null) {
+            unset($_ENV['PACKMAN_ALLOW_UNSAFE']);
+        } else {
+            $_ENV['PACKMAN_ALLOW_UNSAFE'] = $previousEnv;
+        }
+
+        if ($previousServer === null) {
+            unset($_SERVER['PACKMAN_ALLOW_UNSAFE']);
+        } else {
+            $_SERVER['PACKMAN_ALLOW_UNSAFE'] = $previousServer;
+        }
+    }
+})->with([
+    'no' => ['no', false],
+    'off' => ['off', false],
+    'disabled' => ['disabled', false],
+    'zero' => ['0', false],
+    'false' => ['false', false],
+    'whitespace' => [' ', false],
+    'empty' => ['', false],
+    'true lower' => ['true', true],
+    'true upper' => [' TRUE ', true],
+    'one' => ['1', true],
+]);
+
+it('rejects non-implementing classes before instantiation in ConfiguredImplementation::resolve()', function (): void {
+    $gadget = new class
+    {
+        public static bool $constructed = false;
+
+        public function __construct()
+        {
+            self::$constructed = true;
+        }
+    };
+    $gadgetClass = $gadget::class;
+    $gadgetClass::$constructed = false;
+
+    expect(fn () => ConfiguredImplementation::resolve(app(), OptionsFactory::class, $gadgetClass))
+        ->toThrow(InvalidConfiguration::class, 'must implement');
+
+    expect($gadgetClass::$constructed)->toBeFalse();
 });
 
 it('enforces replacement maps in ConfigNormalizer without dot-merging defaults', function (): void {

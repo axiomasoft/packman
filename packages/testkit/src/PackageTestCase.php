@@ -42,7 +42,17 @@ abstract class PackageTestCase extends TestCase
     {
         $config = $app->make(ConfigRepository::class);
         $config->set('app.key', 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=');
-        $config->set('database.default', 'sqlite');
+        $this->configureDefaultDatabase($config);
+    }
+
+    protected function defaultDatabaseDriver(): string
+    {
+        return 'sqlite';
+    }
+
+    protected function configureDefaultDatabase(ConfigRepository $config): void
+    {
+        $config->set('database.default', $this->defaultDatabaseDriver());
         $config->set('database.connections.sqlite', [
             'driver' => 'sqlite',
             'database' => ':memory:',
@@ -67,7 +77,8 @@ abstract class PackageTestCase extends TestCase
         string $path,
         int $statusCode,
         mixed $response,
+        string $mediaType = 'application/json',
     ): void {
-        OpenApiResponse::fromArray($openApiDocument)->assertMatches($method, $path, $statusCode, $response);
+        OpenApiResponse::fromArray($openApiDocument)->assertMatches($method, $path, $statusCode, $response, $mediaType);
     }
 }

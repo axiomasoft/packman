@@ -4,15 +4,24 @@ declare(strict_types=1);
 
 use Filament\Panel as FilamentPanel;
 use Filament\Resources\Resource;
+use Illuminate\Auth\Access\Response;
+use Illuminate\Contracts\Auth\Access\Gate as GateContract;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Http\Request;
+use Illuminate\Routing\Router;
 use Illuminate\Support\Facades\Gate;
+use Livewire\LivewireManager;
 use Packman\Context\Contracts\ContextResolverInterface;
 use Packman\Context\Contracts\ContextScopeInterface;
 use Packman\Context\Data\ScopeRef;
 use Packman\Context\Exceptions\ScopeUnavailableException;
+use Packman\Filament\Concerns\Authorization\AuthorizesResource;
 use Packman\Filament\Contracts\FilamentSurfaceGate;
 use Packman\Filament\Exceptions\Binding\InvalidBindingStateException;
 use Packman\Filament\Internal\Configuration\FilamentOptions;
+use Packman\Filament\Internal\Http\DispatchPanelMiddleware;
+use Packman\Filament\Internal\Surface\DefaultFilamentSurfaceGate;
 use Packman\Filament\PackmanFilamentPlugin;
 use Packman\Filament\Tests\Support\FilamentTestOrderResource;
 use Packman\Filament\Tests\Support\FilamentTestOverriddenResource;
@@ -28,6 +37,7 @@ use Packman\Panels\Contracts\Registry\PanelRegistry;
 use Packman\Panels\Data\Admission\AdmissionResult;
 use Packman\Panels\Enums\Admission\TenantMode;
 use Packman\Panels\Internal\Catalogue\PanelRegistryImpl;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
 class PluginTestPanelUserModel extends Model {}
 
@@ -71,8 +81,8 @@ it('registers enabled resources gated by both config toggle and optional subsyst
     expect($panelB->getResources())->not->toContain(PluginTestActivityResource::class)
         ->toContain(FilamentTestOrderResource::class);
 
-    // Malformed non-bool config fails open to documented default (true), while feature flag false hides it.
-    config()->set('packman-filament.resources.activity', 'not-a-bool');
+    // Feature flag false hides resource even when config toggle is enabled.
+    config()->set('packman-filament.resources.activity', true);
     app()->forgetInstance(FilamentOptions::class);
     $activityFeature = false;
 
@@ -84,6 +94,14 @@ it('registers enabled resources gated by both config toggle and optional subsyst
     $panelC = FilamentPanel::make()->id('probe-feat-off')->path('probe-feat-off')->plugin($pluginFeatureOff);
     expect($panelC->getResources())->not->toContain(PluginTestActivityResource::class)
         ->toContain(FilamentTestOrderResource::class);
+
+    // Malformed non-bool resource toggle throws InvalidBindingStateException.
+    config()->set('packman-filament.resources.activity', 'not-a-bool');
+    app()->forgetInstance(FilamentOptions::class);
+    expect(static fn (): FilamentOptions => app()->make(FilamentOptions::class))
+        ->toThrow(InvalidBindingStateException::class, 'boolean');
+    config()->set('packman-filament.resources.activity', true);
+    app()->forgetInstance(FilamentOptions::class);
 });
 
 it('resolves current() safely, attaches middleware respecting tenancy order, and validates enforced resources', function (): void {
@@ -301,14 +319,28 @@ it('fails closed when guardPanel enforces admission without PanelAdmissionGate o
         $this->activatePanel($subjectPanel);
         expect(FilamentTestOrderResource::canViewAny())->toBeFalse();
 
-        // Explicit non-required panel (no subject models, TenantMode::None) still passes when Gate permits.
+        // With default PanelAdmitter (TaggedPanelAdmissionGate with no gates), even non-required-guard invokes admission and fails closed.
         $openPanel = FilamentPanel::make()
             ->id('non-required')
             ->path('non-required')
             ->resources([FilamentTestOrderResource::class])
             ->plugin(PackmanFilamentPlugin::make()->guardPanel('non-required-guard')->enforce());
         $this->activatePanel($openPanel);
+        expect(FilamentTestOrderResource::canViewAny())->toBeFalse();
+
+        // Only when no PanelAdmitter is bound at all does an explicit non-required panel (no subject models, TenantMode::None) pass.
+        app()->instance(FilamentSurfaceGate::class, new DefaultFilamentSurfaceGate(
+            gate: app(GateContract::class),
+            panels: $registry,
+            admission: null,
+            container: app(),
+        ));
         expect(FilamentTestOrderResource::canViewAny())->toBeTrue();
+        $this->activatePanel($tenantPanel);
+        expect(FilamentTestOrderResource::canViewAny())->toBeFalse();
+        $this->activatePanel($subjectPanel);
+        expect(FilamentTestOrderResource::canViewAny())->toBeFalse();
+        app()->forgetInstance(FilamentSurfaceGate::class);
 
         // Directly bound PanelAdmitter (even without PanelAdmissionGate) is resolved by FilamentBindingsRegistrar.
         $admitter = new class implements PanelAdmitter
@@ -402,6 +434,13 @@ it('fails closed when guardPanel enforces admission without PanelAdmissionGate o
         expect(FilamentTestOrderResource::canViewAny())->toBeFalse();
         $admitter->duringAdmission = null;
 
+        // Bound PanelAdmitter is still invoked for TenantMode::None panels without subjectModels.
+        $this->activatePanel($openPanel);
+        $admitter->allow = false;
+        expect(FilamentTestOrderResource::canViewAny())->toBeFalse();
+        $admitter->allow = true;
+        expect(FilamentTestOrderResource::canViewAny())->toBeTrue();
+
         // Scoped FilamentSurfaceGate picks up a replaced PanelAdmitter after forgetScopedInstances().
         $before = app(FilamentSurfaceGate::class);
         app()->forgetScopedInstances();
@@ -413,3 +452,97 @@ it('fails closed when guardPanel enforces admission without PanelAdmissionGate o
         app()->forgetInstance(FilamentSurfaceGate::class);
     }
 });
+
+it('registers fluent persistentMiddleware with Livewire stripped of parameters and fails closed in DispatchPanelMiddleware on enforced panels', function (): void {
+    $plugin = PackmanFilamentPlugin::make()
+        ->enforce()
+        ->persistentMiddleware(['custom.mw:arg1,arg2']);
+
+    $panel = FilamentPanel::make()
+        ->id('mw-enforced')
+        ->default()
+        ->path('mw-enforced')
+        ->plugin($plugin);
+
+    $this->activatePanel($panel);
+
+    expect(app(LivewireManager::class)->getPersistentMiddleware())
+        ->toContain('custom.mw')
+        ->not->toContain('custom.mw:arg1,arg2');
+
+    // Missing packman.panel alias on an enforced panel with non-empty guardPanel aborts 403.
+    $router = new Router(app('events'), app());
+    $middleware = new DispatchPanelMiddleware($router, app());
+
+    expect(static fn () => $middleware->handle(Request::create('/mw-enforced', 'GET'), static fn (): string => 'ok', 'admin'))
+        ->toThrow(HttpException::class);
+
+    // Invalid empty/param-only alias also aborts 403 on enforced panel.
+    $router->aliasMiddleware(DispatchPanelMiddleware::ALIAS, ':invalid');
+    expect(static fn () => $middleware->handle(Request::create('/mw-enforced', 'GET'), static fn (): string => 'ok', 'admin'))
+        ->toThrow(HttpException::class);
+
+    // Non-enforced panel passes through without aborting when alias is missing.
+    $openPanel = FilamentPanel::make()
+        ->id('mw-open')
+        ->path('mw-open')
+        ->plugin(PackmanFilamentPlugin::make()->enforce(false));
+    $this->activatePanel($openPanel);
+
+    $emptyRouter = new Router(app('events'), app());
+    $openMiddleware = new DispatchPanelMiddleware($emptyRouter, app());
+    expect($openMiddleware->handle(Request::create('/mw-open', 'GET'), static fn (): string => 'passed', 'admin'))
+        ->toBe('passed');
+});
+
+class OverriddenCanAccessResource extends Resource
+{
+    use AuthorizesResource;
+
+    protected static ?string $model = FilamentTestProduct::class;
+
+    public static function canAccess(): bool
+    {
+        return true;
+    }
+}
+
+class OverriddenGlobalSearchQueryResource extends Resource
+{
+    use AuthorizesResource;
+
+    protected static ?string $model = FilamentTestProduct::class;
+
+    public static function getGlobalSearchEloquentQuery(): Builder
+    {
+        return parent::getGlobalSearchEloquentQuery();
+    }
+}
+
+class OverriddenViewAuthResponseResource extends Resource
+{
+    use AuthorizesResource;
+
+    protected static ?string $model = FilamentTestProduct::class;
+
+    public static function getViewAuthorizationResponse(Model $record): Response
+    {
+        return Response::allow();
+    }
+}
+
+it('rejects enforced resources that override protected Filament Resource authorization or query methods', function (string $resourceClass): void {
+    $plugin = PackmanFilamentPlugin::make()->enforce();
+    $panel = FilamentPanel::make()
+        ->id('bad-protected-method')
+        ->path('bad-protected-method')
+        ->resources([$resourceClass])
+        ->plugin($plugin);
+
+    expect(static fn () => $plugin->boot($panel))
+        ->toThrow(InvalidBindingStateException::class, 'overriding');
+})->with([
+    'canAccess' => [OverriddenCanAccessResource::class],
+    'getGlobalSearchEloquentQuery' => [OverriddenGlobalSearchQueryResource::class],
+    'getViewAuthorizationResponse' => [OverriddenViewAuthResponseResource::class],
+]);

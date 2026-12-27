@@ -243,17 +243,26 @@ final class SpaceSchema
     /**
      * CHECK "{column} IN (...)" over string literals `^[a-z0-9_.:-]+$`.
      *
-     * @param  non-empty-list<string>  $values
+     * @param  list<string>  $values
      */
     public function checkIn(Blueprint $table, string $column, array $values): void
     {
+        if (preg_match(SchemaNames::IDENTIFIER, $column) !== 1) {
+            throw new LogicException("CHECK column [{$column}] must match ".SchemaNames::IDENTIFIER.'.');
+        }
+
+        if ($values === []) {
+            throw new LogicException("CHECK IN values for column [{$column}] must not be empty.");
+        }
+
         foreach ($values as $value) {
             if (preg_match('/\A[a-z0-9_.:-]+\z/', $value) !== 1) {
                 throw new LogicException("CHECK literal [{$value}] must match ^[a-z0-9_.:-]+\$.");
             }
         }
 
-        $this->check($table, "{$column}_check", $column." IN ('".implode("', '", $values)."')");
+        $wrapped = $this->writer->connection()->getSchemaGrammar()->wrap($column);
+        $this->check($table, "{$column}_check", $wrapped." IN ('".implode("', '", $values)."')");
     }
 
     /** A driver-specific function or trigger, created after the current table. */

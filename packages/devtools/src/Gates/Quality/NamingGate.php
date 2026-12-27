@@ -10,6 +10,7 @@ use Packman\DevTools\Data\Gates\GateContext;
 use Packman\DevTools\Data\Gates\GateResult;
 use Packman\DevTools\Internal\Gates\GateFileWalker;
 use PhpParser\Node;
+use PhpParser\Node\Scalar\Int_;
 use PhpParser\Node\Stmt\Class_;
 use PhpParser\Node\Stmt\Declare_;
 use PhpParser\Node\Stmt\Enum_;
@@ -64,7 +65,7 @@ final readonly class NamingGate implements QualityGate
             foreach ($this->walker->phpFiles($srcDir) as $file) {
                 $checkedFiles++;
                 $rel = $this->walker->relativePath($context->rootPath, $file);
-                $ast = $this->walker->parseAst($file);
+                $ast = $this->walker->resolvedAst($file);
 
                 if ($ast === null) {
                     $violations[] = "[{$package->name}] Unable to parse PHP source file {$rel}.";
@@ -123,17 +124,23 @@ final readonly class NamingGate implements QualityGate
         $autoload = is_array($composer['autoload'] ?? null) ? $composer['autoload'] : [];
         $psr4 = is_array($autoload['psr-4'] ?? null) ? $autoload['psr-4'] : [];
 
-        foreach ($psr4 as $ns => $path) {
-            if (! is_string($ns) || ! is_string($path)) {
+        foreach ($psr4 as $ns => $paths) {
+            if (! is_string($ns)) {
                 continue;
             }
 
-            $normalizedPath = trim(str_replace('\\', '/', $path), '/');
+            foreach (is_array($paths) ? $paths : [$paths] as $path) {
+                if (! is_string($path)) {
+                    continue;
+                }
 
-            if ($normalizedPath === 'src') {
-                $roots[] = ['prefix' => '', 'namespace' => trim($ns, '\\')];
-            } elseif (str_starts_with($normalizedPath, 'src/')) {
-                $roots[] = ['prefix' => substr($normalizedPath, 4).'/', 'namespace' => trim($ns, '\\')];
+                $normalizedPath = trim(str_replace('\\', '/', $path), '/');
+
+                if ($normalizedPath === 'src') {
+                    $roots[] = ['prefix' => '', 'namespace' => trim($ns, '\\')];
+                } elseif (str_starts_with($normalizedPath, 'src/')) {
+                    $roots[] = ['prefix' => substr($normalizedPath, 4).'/', 'namespace' => trim($ns, '\\')];
+                }
             }
         }
 
@@ -174,7 +181,7 @@ final readonly class NamingGate implements QualityGate
         foreach ($ast as $stmt) {
             if ($stmt instanceof Declare_) {
                 foreach ($stmt->declares as $declare) {
-                    if ($declare->key->toString() === 'strict_types') {
+                    if ($declare->key->toString() === 'strict_types' && $declare->value instanceof Int_ && $declare->value->value === 1) {
                         return true;
                     }
                 }

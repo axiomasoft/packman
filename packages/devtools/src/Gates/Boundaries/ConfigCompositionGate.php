@@ -50,6 +50,7 @@ final readonly class ConfigCompositionGate implements QualityGate
     {
         $violations = [];
         $finder = new NodeFinder;
+        $exemptSegments = self::exemptSegments($context->config->configCompositionExemptSegments());
 
         foreach ($context->config->packages as $package) {
             if ($package->devOnly) {
@@ -58,7 +59,13 @@ final readonly class ConfigCompositionGate implements QualityGate
 
             $srcDir = $context->packageDirectory($package).'/src';
             foreach ($this->walker->phpFiles($srcDir) as $file) {
-                if ($this->isExempt($file)) {
+                if ($this->isExempt($file, $exemptSegments)) {
+                    continue;
+                }
+
+                $raw = $this->walker->rawContents($file);
+
+                if ($raw === null || preg_match('/\b(?:config|env)\s*\(|\bConfig\s*::/i', $raw) !== 1) {
                     continue;
                 }
 
@@ -97,7 +104,27 @@ final readonly class ConfigCompositionGate implements QualityGate
             : GateResult::fail($this->id(), $this->category(), $violations);
     }
 
-    private function isExempt(string $file): bool
+    /**
+     * @param  list<string>  $configured
+     * @return list<string>
+     */
+    private static function exemptSegments(array $configured): array
+    {
+        $segments = self::EXEMPT_SEGMENTS;
+
+        foreach ($configured as $segment) {
+            $normalized = trim(str_replace('\\', '/', $segment), '/');
+
+            if ($normalized !== '') {
+                $segments[] = '/'.$normalized.'/';
+            }
+        }
+
+        return array_values(array_unique($segments));
+    }
+
+    /** @param  list<string>  $exemptSegments */
+    private function isExempt(string $file, array $exemptSegments): bool
     {
         if (str_ends_with($file, 'ServiceProvider.php')) {
             return true;
@@ -105,6 +132,6 @@ final readonly class ConfigCompositionGate implements QualityGate
 
         $normalized = str_replace('\\', '/', $file);
 
-        return array_any(self::EXEMPT_SEGMENTS, fn (string $segment): bool => str_contains($normalized, $segment));
+        return array_any($exemptSegments, static fn (string $segment): bool => str_contains($normalized, $segment));
     }
 }

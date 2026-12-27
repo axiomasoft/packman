@@ -1223,6 +1223,26 @@
                     "return": "static",
                     "doc": []
                 },
+                "traceDecisions": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [
+                        {
+                            "name": "trace",
+                            "type": "bool",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "true",
+                            "flags": 0
+                        }
+                    ],
+                    "return": "static",
+                    "doc": []
+                },
                 "withoutPlugins": {
                     "visibility": "public",
                     "static": false,
@@ -1809,6 +1829,35 @@
                         }
                     ],
                     "return": "array",
+                    "doc": []
+                }
+            },
+            "properties": {},
+            "constants": [],
+            "enum_backing": null,
+            "enum_cases": [],
+            "spi_kind": "implement"
+        },
+        "Packman\\Panels\\Contracts\\Registry\\FreezablePanelRegistry": {
+            "kind": "interface",
+            "layer": "spi",
+            "since": "1.1",
+            "final": false,
+            "readonly": false,
+            "abstract": false,
+            "extends": [],
+            "implements": [],
+            "uses": [],
+            "doc": [],
+            "methods": {
+                "freeze": {
+                    "visibility": "public",
+                    "static": false,
+                    "final": false,
+                    "abstract": false,
+                    "by_reference": false,
+                    "parameters": [],
+                    "return": "void",
                     "doc": []
                 }
             },
@@ -2840,6 +2889,15 @@
                         {
                             "name": "editVersion",
                             "type": "?string",
+                            "by_reference": false,
+                            "variadic": false,
+                            "optional": true,
+                            "default": "null",
+                            "flags": 1
+                        },
+                        {
+                            "name": "subjectChain",
+                            "type": "?Packman\\Panels\\Data\\Subjects\\SubjectChain",
                             "by_reference": false,
                             "variadic": false,
                             "optional": true,

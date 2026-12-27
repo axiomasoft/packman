@@ -177,6 +177,79 @@ it('redacts known secret values in errors, nested maps, lists, and schema defaul
     expect($schemaByPath['sec.api_key']['default'])->toBe('[redacted]');
 });
 
+it('redacts broadened secret keys, recursive nested defaults, and credentialed URLs', function (): void {
+    $section = new class implements ConfigSection
+    {
+        public function key(): string
+        {
+            return 'hardened';
+        }
+
+        public function settingsClass(): string
+        {
+            return stdClass::class;
+        }
+
+        public function compile(ConfigReader $config): object
+        {
+            $config->string('api_key_primary', 'primary-key-default');
+            $config->string('secret_v2', 'secret-v2-default');
+            $config->string('password_hash', 'hash-default');
+            $config->string('database_url', 'postgres://admin:dbpass@db.local:5432/app');
+            $config->string('redis_dsn', 'redis://:redispass@cache.local:6379/0');
+            $config->string('auth_credentials', 'cred-default');
+            $config->string('private_pem', 'pem-default');
+            $config->string('webhook_url', 'https://hooks.example.com/secret-hook');
+            $config->string('endpoint', 'https://svc:ep-secret@api.example.com/v1', pattern: '/\Ahttps:\/\/safe\z/');
+            $config->subtree('nested', ['outer' => ['secret_v2' => 'deep-secret', 'dsn' => 'postgres://u:p@h/d', 'ok' => 'keep']]);
+
+            return new stdClass;
+        }
+    };
+
+    try {
+        (new SectionCompiler)->compile([$section], [
+            'hardened' => [
+                'api_key_primary' => 111,
+                'secret_v2' => 222,
+                'password_hash' => 333,
+                'database_url' => 444,
+                'redis_dsn' => 555,
+                'auth_credentials' => 666,
+                'private_pem' => 777,
+                'webhook_url' => 888,
+                'endpoint' => 'https://alice:top-secret-pw@api.example.com/v1',
+            ],
+        ], sectionTestContext());
+        test()->fail('Expected validation failures');
+    } catch (InvalidConfiguration $e) {
+        $msg = $e->getMessage();
+
+        foreach (['111', '222', '333', '444', '555', '666', '777', '888', 'alice', 'top-secret-pw'] as $leaked) {
+            expect($msg)->not->toContain($leaked);
+        }
+
+        expect($msg)->toContain('https://<redacted>@api.example.com/v1');
+    }
+
+    $compiled = (new SectionCompiler)->compile([$section], [
+        'hardened' => ['endpoint' => 'https://safe'],
+    ], sectionTestContext());
+    $schemaByPath = array_column($compiled->schema, null, 'path');
+
+    foreach (['api_key_primary', 'secret_v2', 'password_hash', 'database_url', 'redis_dsn', 'auth_credentials', 'private_pem', 'webhook_url', 'endpoint'] as $field) {
+        expect($schemaByPath['hardened.'.$field]['default'])->toBe('[redacted]');
+    }
+
+    expect($schemaByPath['hardened.nested']['default'])->toBe([
+        'outer' => [
+            'secret_v2' => '[redacted]',
+            'dsn' => '[redacted]',
+            'ok' => 'keep',
+        ],
+    ]);
+});
+
 final readonly class SampleRouteSettings
 {
     /** @param list<string> $middleware */

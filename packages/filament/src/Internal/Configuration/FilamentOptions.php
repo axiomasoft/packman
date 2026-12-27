@@ -29,11 +29,20 @@ final readonly class FilamentOptions
         'reorder',
     ];
 
+    /** @var array<string, string> */
+    public const array DEFAULT_ABILITY_ALIASES = [
+        'edit' => 'update',
+        'revoke' => 'delete',
+        'why' => 'view',
+        'why_grant' => 'view',
+    ];
+
     /**
      * @param  array<string, bool>  $resources
      * @param  list<string>  $abilities
      * @param  array{resources: list<string>, pages: list<string>, widgets: list<string>}  $exclude
      * @param  list<string>  $persistentMiddleware
+     * @param  array<string, string>  $abilityAliases
      */
     public function __construct(
         public string $navigationGroup,
@@ -44,6 +53,7 @@ final readonly class FilamentOptions
         public array $exclude,
         public array $persistentMiddleware,
         public bool $refuseUnverifiableDownloads,
+        public array $abilityAliases = self::DEFAULT_ABILITY_ALIASES,
     ) {}
 
     /**
@@ -58,7 +68,7 @@ final readonly class FilamentOptions
         }
 
         $guardPanel = self::optionalString($values['guard_panel'] ?? null, 'guard_panel');
-        $enforce = (bool) ($values['enforce'] ?? false);
+        $enforce = self::strictBool($values['enforce'] ?? false, 'enforce');
 
         $rawResources = $values['resources'] ?? [];
 
@@ -73,10 +83,11 @@ final readonly class FilamentOptions
                 throw InvalidBindingStateException::invalidConfiguration('resources keys must be non-empty strings.');
             }
 
-            $resources[$key] = is_bool($enabled) ? $enabled : true;
+            $resources[$key] = self::strictBool($enabled, 'resources.'.$key);
         }
 
         $abilities = self::abilityNames($values['abilities'] ?? self::DEFAULT_ABILITIES);
+        $abilityAliases = self::abilityAliasMap($values['ability_aliases'] ?? self::DEFAULT_ABILITY_ALIASES);
 
         $rawExclude = (array) ($values['exclude'] ?? []);
         $exclude = [
@@ -86,7 +97,7 @@ final readonly class FilamentOptions
         ];
 
         $persistentMiddleware = self::strings($values['persistent_middleware'] ?? [], 'persistent_middleware');
-        $refuseUnverifiableDownloads = (bool) ($values['refuse_unverifiable_downloads'] ?? true);
+        $refuseUnverifiableDownloads = self::strictBool($values['refuse_unverifiable_downloads'] ?? true, 'refuse_unverifiable_downloads');
 
         return new self(
             navigationGroup: trim($navigationGroup),
@@ -97,6 +108,7 @@ final readonly class FilamentOptions
             exclude: $exclude,
             persistentMiddleware: $persistentMiddleware,
             refuseUnverifiableDownloads: $refuseUnverifiableDownloads,
+            abilityAliases: $abilityAliases,
         );
     }
 
@@ -119,6 +131,32 @@ final readonly class FilamentOptions
         }
 
         return $names;
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private static function abilityAliasMap(mixed $aliases): array
+    {
+        if (! is_array($aliases)) {
+            throw InvalidBindingStateException::invalidConfiguration('ability_aliases must be a map of snake_case action names to abilities.');
+        }
+
+        $normalized = [];
+
+        foreach ($aliases as $action => $ability) {
+            if (! is_string($action) || preg_match('/\A[a-z][a-z0-9]*(?:_[a-z0-9]+)*\z/', $action) !== 1) {
+                throw InvalidBindingStateException::invalidConfiguration('ability_aliases key "'.(is_string($action) ? $action : (string) $action).'" must be snake_case.');
+            }
+
+            if (! is_string($ability) || preg_match('/\A[a-z][a-z0-9]*(?:_[a-z0-9]+)*\z/', $ability) !== 1) {
+                throw InvalidBindingStateException::invalidConfiguration('ability_aliases target for "'.$action.'" must be snake_case.');
+            }
+
+            $normalized[$action] = $ability;
+        }
+
+        return $normalized;
     }
 
     /**
@@ -150,5 +188,14 @@ final readonly class FilamentOptions
             is_string($value) && $value !== '' => $value,
             default => throw InvalidBindingStateException::invalidConfiguration($name.' must be a non-empty string or null.'),
         };
+    }
+
+    private static function strictBool(mixed $value, string $name): bool
+    {
+        if (! is_bool($value)) {
+            throw InvalidBindingStateException::invalidConfiguration($name.' must be a boolean.');
+        }
+
+        return $value;
     }
 }

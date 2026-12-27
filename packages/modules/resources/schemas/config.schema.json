@@ -56,8 +56,22 @@
                     "type": "string",
                     "default": "runtime_ddl"
                 },
+                "default_edition": {
+                    "type": "string",
+                    "default": "standard"
+                },
                 "extra_keys": {
                     "type": "array"
+                },
+                "installed_json_path": {
+                    "type": "string",
+                    "default": "vendor/composer/installed.json"
+                },
+                "local_modules": {
+                    "type": [
+                        "array",
+                        "object"
+                    ]
                 },
                 "lock_key": {
                     "type": "string",

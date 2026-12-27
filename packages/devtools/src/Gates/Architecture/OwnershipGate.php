@@ -62,13 +62,19 @@ final readonly class OwnershipGate implements QualityGate
         $internalOwners = $this->internalOwners($context, $violations);
 
         if ($context->config->disallowInternalCrossImports()) {
-            /** @var array<string, list<string>> $internalByFile */
+            /** @var array<string, array<string, true>> $internalByFile */
             $internalByFile = [];
+            /** @var array<string, ?string> $sourceFileByFqcn */
+            $sourceFileByFqcn = [];
             foreach ($context->config->packages as $package) {
                 $srcDir = $context->packageDirectory($package).'/src';
                 foreach ($this->walker->phpFiles($srcDir) as $file) {
                     $rel = $this->walker->relativePath($context->rootPath, $file);
-                    foreach ($this->walker->importedSymbols($file) as $fqcn) {
+                    $symbols = array_values(array_unique([
+                        ...$this->walker->importedSymbols($file),
+                        ...$this->walker->referencedSymbols($file),
+                    ]));
+                    foreach ($symbols as $fqcn) {
                         $owner = $context->owners->ownerOfClass($fqcn);
 
                         if ($owner instanceof PackageManifest && (
@@ -80,11 +86,18 @@ final readonly class OwnershipGate implements QualityGate
                         }
 
                         $internal = str_contains('\\'.$fqcn, '\\Internal\\');
-                        $source = $this->sourceFile($fqcn, $owner, $context);
 
-                        if (! $internal && $source !== null) {
-                            $internalByFile[$source] ??= $this->walker->internalSymbols($source);
-                            $internal = in_array($fqcn, $internalByFile[$source], true);
+                        if (! $internal) {
+                            $source = array_key_exists($fqcn, $sourceFileByFqcn)
+                                ? $sourceFileByFqcn[$fqcn]
+                                : ($sourceFileByFqcn[$fqcn] = $this->sourceFile($fqcn, $owner, $context));
+
+                            if ($source === null) {
+                                $internal = str_contains('\\'.$fqcn.'\\', '\\Internal\\');
+                            } else {
+                                $internalByFile[$source] ??= array_fill_keys($this->walker->internalSymbols($source), true);
+                                $internal = isset($internalByFile[$source][$fqcn]);
+                            }
                         }
 
                         if ($internal) {
