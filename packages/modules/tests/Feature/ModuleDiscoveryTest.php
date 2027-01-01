@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Support\Facades\Artisan;
 use Packman\Context\Contracts\ContextScopeInterface;
 use Packman\Context\Data\ScopeRef;
+use Packman\Modules\Contracts\Definition\ModuleClassSource;
 use Packman\Modules\Contracts\Definition\ModuleDiscovery as DiscoveryContract;
 use Packman\Modules\Contracts\Registry\ModuleRegistry;
 use Packman\Modules\Contracts\Registry\ModuleStateReader;
@@ -232,4 +233,22 @@ it('registers and executes CompileModulesCommand under a custom modules.compile_
 
     expect($exitCode)->toBe(0)
         ->and(Artisan::output())->toContain('Discovered 1 module manifest(s).');
+});
+
+it('treats an empty host module inventory as authoritative', function (): void {
+    $source = new class implements ModuleClassSource
+    {
+        public function moduleClasses(): array
+        {
+            return [];
+        }
+    };
+
+    $discovery = new ModuleDiscovery(
+        fallbackModules: [StubModuleDefinition::class],
+        localModules: [StubModuleDefinition::class],
+        source: $source,
+    );
+
+    expect($discovery->discover())->toBe([]);
 });

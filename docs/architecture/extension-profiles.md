@@ -57,6 +57,8 @@ Scaffolding (`./bin/php85 bin/packman make <profile> <name>`) additionally expos
 1. **Configurable Composer Discovery (`ModulesOptions` & `ModuleDiscovery`):**
    - `ModulesOptions` defaults `package_types` to `['packman-module', 'packman-plugin', 'module', 'plugin']` and `extra_keys` to `[['packman', 'module'], ['packman', 'plugin'], ['module'], ['plugin']]`.
    - `ModuleDiscovery` scans `vendor/composer/installed.json` (the host may supply another `ModuleDiscovery` implementation), instantiates each `ModuleDefinition`, and hydrates `With*` facets via `ExtensionInspector`.
+   - Hosts with an existing inventory can bind `Packman\Modules\Contracts\Definition\ModuleClassSource` during registration. Its `moduleClasses()` result replaces the entire Composer and local class list, including when empty. Packman deduplicates classes in order and applies the same validation and facet hydration as for Composer discovery.
+   - `WithPanels` declares providers for entire panels. Hosts can define separate facets for contributions to existing panels. This keeps menu or resource contributors out of the panel registry.
 2. **Closed 8-Stage `RegistryCompiler` (`PipelineStages::ORDER`):**
    - Stage order: `Entity` -> `EntityField` -> `Permissions` -> `Api` -> `Filament` -> `Menu` -> `Routes` -> `Workflow`.
    - Also collects `settings`, `featureFlags`, and `listeners` onto `CompiledRegistry`, computing a deterministic SHA fingerprint over compiler identity, installed package versions, normalized extensions, and replacements.
