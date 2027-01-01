@@ -16,6 +16,7 @@ use Packman\Modules\Contracts\Entities\EntityRegistry;
 use Packman\Modules\Contracts\Registry\ModuleRegistry;
 use Packman\Modules\Contracts\Registry\ModuleRegistryCache;
 use Packman\Modules\Contracts\Registry\ModuleStateReader;
+use Packman\Modules\Contracts\Registry\ModuleStorage;
 use Packman\Modules\Data\Compiler\CompiledModule;
 use Packman\Modules\Data\Compiler\CompiledRegistry;
 use Packman\Modules\Data\Compiler\CompiledSettingDefault;
@@ -108,6 +109,17 @@ function newModuleRegistry(
         failIfMissing: $failIfMissing,
     );
 }
+
+it('shares the selected storage with lifecycle consumers without re-reading configuration', function (): void {
+    $this->app->forgetInstance(ModulesOptions::class);
+    config(['modules.connection' => 'primary', 'packman.modules.connection' => 'tenant']);
+
+    $storage = resolve(ModuleStorage::class);
+    config(['packman.modules.connection' => 'other']);
+
+    expect($storage)->toBe(resolve(ModulesOptions::class))
+        ->and($storage->connection)->toBe('tenant');
+});
 
 it('reads all() and get() from the compiled file', function (): void {
     $path = moduleRegistryCachePath();
