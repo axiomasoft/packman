@@ -18,6 +18,7 @@ use Packman\Errors\Exceptions\ProblemRegistryException;
 use Packman\Errors\Internal\CompiledProblemRegistry;
 use Packman\Errors\Internal\PackageProblemDefinitions;
 use Packman\Errors\Internal\ProblemContribution;
+use Packman\Errors\Laravel\ErrorsRegistrar;
 use Packman\Errors\Laravel\ProblemDefinitions;
 use Packman\PackmanServiceProvider;
 
@@ -150,6 +151,61 @@ test('kernel registration preserves host aliases and does not resolve a host reg
             ->and($app->make(ProblemRegistry::class))->toBe($problems)
             ->and($app->getAlias(DoctorRegistryContract::class))->toBe('host.doctor')
             ->and($app->make(DoctorRegistryContract::class))->toBe($doctor);
+    } finally {
+        Container::setInstance($previous);
+    }
+});
+
+test('the host can register a provider before the first problem catalogue freeze', function (bool $earlyResolution): void {
+    $previous = Container::getInstance();
+    $app = new Application(basePath: $this->app->basePath());
+
+    try {
+        $app->instance('config', new ConfigRepository([]));
+        $app->instance('env', 'testing');
+        $calls = [];
+        ProblemDefinitions::beforeFreeze($app, static function (Application $host) use (&$calls): void {
+            $calls[] = 'first';
+            ProblemDefinitions::register($host, dirname(__DIR__, 2).'/composer.json', PackageProblemDefinitions::class);
+        });
+        (new ErrorsRegistrar)->register($app);
+        ProblemDefinitions::beforeFreeze($app, static function () use (&$calls): void {
+            $calls[] = 'second';
+        });
+
+        expect($calls)->toBe([]);
+
+        if ($earlyResolution) {
+            $app->make(ProblemRegistry::class);
+        }
+
+        $app->boot();
+        expect($app->make(ProblemRegistry::class)->fromWire('packman.internal_error')->defaultStatus)->toBe(500)
+            ->and($calls)->toBe(['first', 'second'])
+            ->and(fn () => ProblemDefinitions::beforeFreeze($app, static function (): void {}))
+            ->toThrow(ProblemRegistryException::class, 'ERROR-REGISTRY-FROZEN');
+    } finally {
+        Container::setInstance($previous);
+    }
+})->with([true, false]);
+
+test('registration failure prevents recursive resolution and retry with partial definitions', function (): void {
+    $previous = Container::getInstance();
+    $app = new Application(basePath: $this->app->basePath());
+
+    try {
+        $app->instance('config', new ConfigRepository([]));
+        $app->register(PackmanServiceProvider::class);
+        ProblemDefinitions::beforeFreeze($app, static function (Application $host): void {
+            $host->make(ProblemRegistry::class);
+        });
+
+        for ($attempt = 0; $attempt < 2; $attempt++) {
+            expect(fn () => $app->make(ProblemRegistry::class))
+                ->toThrow(ProblemRegistryException::class, 'ERROR-REGISTRY-FROZEN');
+        }
+
+        expect($app->resolved(ProblemRegistry::class))->toBeFalse();
     } finally {
         Container::setInstance($previous);
     }
