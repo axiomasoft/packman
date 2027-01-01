@@ -16,6 +16,7 @@ use Packman\Errors\Internal\ProblemContribution;
 use Packman\Extensions\Concerns\Composition\ProvidesPanels;
 use Packman\Extensions\Contracts\Composition\WithPanels;
 use Packman\Extensions\ExtensionInspector;
+use Packman\Modules\Contracts\Definition\ModuleClassSource;
 use Packman\Modules\Contracts\Definition\ModuleDefinition;
 use Packman\Modules\Contracts\Definition\ModuleDiscovery as ModuleDiscoveryContract;
 use Packman\Modules\Contracts\Entities\EntityRegistry;
@@ -239,10 +240,13 @@ it('registers configured WithPanels plugin and discovered module panels into Pan
     $freshApp->register(PluginsServiceProvider::class);
     $freshApp->register(ModulesServiceProvider::class);
     $freshApp->register(PanelsServiceProvider::class);
-    $freshApp->instance(
-        ModuleDiscovery::class,
-        new ModuleDiscovery(fallbackModules: [DiscoveredWithPanelsModule::class]),
-    );
+    $freshApp->instance(ModuleClassSource::class, new class implements ModuleClassSource
+    {
+        public function moduleClasses(): array
+        {
+            return [DiscoveredWithPanelsModule::class, DiscoveredWithPanelsModule::class];
+        }
+    });
 
     try {
         $freshApp->boot();
@@ -250,7 +254,10 @@ it('registers configured WithPanels plugin and discovered module panels into Pan
         $registry = $freshApp->make(PanelRegistry::class);
         $tagged = iterator_to_array($freshApp->tagged('packman.panels.providers'));
 
-        expect($registry->isFrozen())->toBeTrue()
+        $manifests = $freshApp->make(ModuleDiscoveryContract::class)->discover();
+        expect($manifests)->toHaveCount(1)
+            ->and($manifests[0]->panelProviders)->toBe([ConfiguredModuleBuilderProvider::class])
+            ->and($registry->isFrozen())->toBeTrue()
             ->and($registry->find('plugin-boot')?->label())->toBe('Plugin Boot Panel')
             ->and($registry->find('module-boot')?->label())->toBe('Module Boot Panel')
             ->and(array_filter($tagged, static fn (mixed $p): bool => $p instanceof ExtensionBridgeCatalogueProvider))

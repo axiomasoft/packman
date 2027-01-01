@@ -81,6 +81,7 @@ it('rejects cache_path traversal, null bytes, and invalid SQL table names', func
     'nested traversal' => [['cache_path' => 'bootstrap/../../etc/modules.php'], 'cache_path'],
     'null byte' => [['cache_path' => "bootstrap/cache/modules.php\0.txt"], 'cache_path'],
     'sql injection modules table' => [['tables' => ['modules' => 'mod_modules; DROP TABLE users']], 'tables.modules'],
+    'tenant journal aliases central records' => [['tables' => ['records' => 'mod_central_records']], 'tables.records'],
     'uppercase records table' => [['tables' => ['records' => 'ModRecords']], 'tables.records'],
     'hyphenated lifecycle log table' => [['tables' => ['lifecycle_log' => 'mod-log']], 'tables.lifecycle_log'],
 ]);

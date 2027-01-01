@@ -4,6 +4,28 @@ Packman standardizes package diagnostics on backed `Packman\Errors\Contracts\Err
 
 Each package's generated machine-readable catalog lives at `packages/<pkg>/resources/contracts/error-codes.json` (`schema: "packman-error-codes/1"`) and is verified by `ErrorRegistryGate` (`./bin/php85 composer error-codes`).
 
+## Composing the catalogue
+
+A package registers its definitions in its service provider's `register()`. A host
+that selects optional providers at boot can queue a callback on its own application
+before resolving `ProblemRegistry`.
+
+```php
+use Illuminate\Contracts\Foundation\Application;
+use Packman\Errors\Laravel\ProblemDefinitions;
+
+ProblemDefinitions::beforeFreeze($app, static function (Application $host): void {
+    $host->register(OptionalServiceProvider::class);
+});
+```
+
+The first resolution runs queued callbacks in insertion order. Packman resolves
+the registry at the end of boot unless a consumer requested it earlier. A callback
+may register definitions. Recursive resolution, scheduling new callbacks during
+compilation, and additions after compilation fail with `ERROR-REGISTRY-FROZEN`.
+A failed callback aborts compilation for this application. Start a fresh application
+after correcting the failure.
+
 ---
 
 ## 1. Error Categories & Unavailability Reasons

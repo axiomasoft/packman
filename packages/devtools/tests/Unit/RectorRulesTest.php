@@ -37,7 +37,7 @@ final class SampleController
         $optionalExists = class_exists('Packman\Modules\Testing\ExtensionContract');
         $moduleRef = 'Packman\Modules\Data\Lifecycle\ModuleManifest';
 
-        return [$host, $hasHost, $argv, $apiClass, $optionalExists, $moduleRef];
+        return [$host, $hasHost, $argv, $apiClass, $optionalExists, $moduleRef, get_defined_functions(true)];
     }
 }
 
@@ -149,6 +149,7 @@ PHP);
             ->toContain('Request::server(\'HTTP_HOST\')')
             ->toContain('$_SERVER[\'argv\']')
             ->toContain('Api::class')
+            ->toContain('get_defined_functions()')
             ->toContain("class_exists('Packman\\Modules\\Testing\\ExtensionContract')")
             ->toContain("'Packman\\Modules\\Data\\Lifecycle\\ModuleManifest'");
 
