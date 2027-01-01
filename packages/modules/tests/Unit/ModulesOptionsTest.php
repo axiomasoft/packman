@@ -24,6 +24,10 @@ it('allows a null module connection and exposes universal defaults', function ()
         ->and($options->ddlMode)->toBe('runtime_ddl');
 });
 
+it('never silently redirects malformed connection names to the default database', function (mixed $connection): void {
+    ModulesOptions::fromArray(['connection' => $connection]);
+})->with([[false], [1], [[]], [''], ['   '], ['reporting ']])->throws(InvalidConfiguration::class);
+
 it('rejects a zero or negative cache ttl', function (int $ttl): void {
     try {
         ModulesOptions::fromArray(['cache' => ['ttl' => $ttl]]);
