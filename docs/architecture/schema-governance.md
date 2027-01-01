@@ -94,6 +94,22 @@ Provides pure compile-time validation of `SchemaComponent` / `SchemaStep` / `Ret
 
 - **Module PHPStan Boundary Rules (`packages/modules/extension.neon`):** `NoForeignPrefixSqlRule`, `NoDirectSystemTableWriteRule`, and pooling safety rules (`NoSetWithoutLocalRule`, `NoSessionAdvisoryLockRule`, `NoListenNotifyRule`, `NoTempTableRule`, `NoSqlPrepareRule`, `NoEvalRule`).
 
+## Module ownership by scope
+
+The schema migrator selects one `ModuleMigrationTarget` from the registered
+`ScopedModuleMigrationBoundary` per connection group before it starts any DDL.
+The target selects the transactional boundary and may declare a platform
+prerequisite. Scope and connection must match the module selection.
+
+On PostgreSQL, `packman-modules` registers `axiomasoft/packman-modules:central`
+as the prerequisite of central module sets. The journal `mod_central_records`
+records table, column and index ownership. Selecting a central module alone on an
+empty database runs its prerequisite first, without installing tenant controls.
+Tenant lifecycle operations continue to use `mod_records`. The two journals
+remain separate on a shared database so that tenant purge cannot drop central
+objects. Hosts exposing their own `ModuleMigrationBoundary` retain the configured
+prerequisite and can implement the scoped contract for finer control.
+
 ## 5. Application authority and upgrades
 
 The package owns the schema declaration, physical constraints, supported drivers and
